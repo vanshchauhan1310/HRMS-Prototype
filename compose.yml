@@ -1,0 +1,61 @@
+# ROQIT HRMS (simple), local prototype. Runs on this machine only: ports are published on 127.0.0.1.
+#   node tools/setup-env.mjs     (once: writes .env with random local secrets; never print it)
+#   docker compose up -d
+#   open http://127.0.0.1:3100
+name: roqit-hrms
+
+services:
+  db:
+    image: postgres:18-alpine
+    container_name: roqit-hrms-db
+    environment:
+      POSTGRES_DB: hrms
+      POSTGRES_USER: hrms
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?run node tools/setup-env.mjs first}
+    ports:
+      - "127.0.0.1:5442:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U hrms -d hrms"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    restart: "no"
+
+  app:
+    image: node:24-alpine
+    container_name: roqit-hrms-app
+    working_dir: /app
+    # Default: a production build (fast pages). HRMS_DEV=1 docker compose up -d gives the live-reload dev server instead.
+    command: sh -c "npm install --no-audit --no-fund && npm run db:migrate && npm run db:seed && if [ \"$$HRMS_DEV\" = 1 ]; then npm run dev; else npm run build && npm start; fi"
+    environment:
+      DATABASE_URL: postgres://hrms:${DB_PASSWORD}@db:5432/hrms
+      SESSION_SECRET: ${SESSION_SECRET}
+      SSO_SECRET: ${SSO_SECRET}
+      DEFAULT_TENANT: ardee-engineering
+      # Documents and payslips (a Docker volume; S3 on AWS)
+      STORAGE_DIR: /app/storage
+      HRMS_DEV: ${HRMS_DEV:-0}
+      # Secure cookies need HTTPS: set COOKIE_SECURE=1 on AWS.
+      COOKIE_SECURE: ${COOKIE_SECURE:-0}
+      # Bind mounts on Windows raise no file events: poll instead.
+      WATCHPACK_POLLING: "true"
+      NEXT_TELEMETRY_DISABLED: "1"
+    ports:
+      - "127.0.0.1:3100:3100"
+    volumes:
+      - ./:/app
+      - node_modules:/app/node_modules
+      - next_cache:/app/.next
+      - files:/app/storage
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+
+volumes:
+  pgdata:
+  node_modules:
+  next_cache:
+  files:

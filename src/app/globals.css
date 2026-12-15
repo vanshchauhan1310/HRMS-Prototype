@@ -1,0 +1,211 @@
+@import "tailwindcss";
+
+/*
+ * ROQIT HRMS design system.
+ * ROQIT's indigo as the brand colour, Inter for text, calm surfaces, one strong accent per screen.
+ * Class names (.btn, .btn-primary, .card, .table, .input …) are shared by every screen.
+ */
+@theme inline {
+  --font-sans: "Inter Variable", "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-weight-bold: 600;
+  --font-weight-black: 750;
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary-soft: var(--primary-soft);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-border: var(--border);
+  --color-border-strong: var(--border-strong);
+  --color-ring: var(--ring);
+  --color-destructive: var(--destructive);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-muted: var(--sidebar-muted);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-status-neutral: var(--status-neutral);
+  --color-status-neutral-soft: var(--status-neutral-soft);
+  --color-status-info: var(--status-info);
+  --color-status-info-soft: var(--status-info-soft);
+  --color-status-progress: var(--status-progress);
+  --color-status-progress-soft: var(--status-progress-soft);
+  --color-status-warning: var(--status-warning);
+  --color-status-warning-soft: var(--status-warning-soft);
+  --color-status-success: var(--status-success);
+  --color-status-success-soft: var(--status-success-soft);
+  --color-status-danger: var(--status-danger);
+  --color-status-danger-soft: var(--status-danger-soft);
+  --color-teal: var(--teal);
+  --color-teal-soft: var(--teal-soft);
+  --radius-lg: 0.75rem;
+  --radius-xl: 1rem;
+  --radius-2xl: 1.25rem;
+  --shadow-card: 0 1px 2px oklch(0.25 0.04 266 / 0.04), 0 2px 6px -1px oklch(0.25 0.04 266 / 0.05);
+  --shadow-raised: 0 1px 2px oklch(0.25 0.04 266 / 0.05), 0 12px 28px -8px oklch(0.25 0.06 266 / 0.16);
+  --shadow-glow: 0 10px 30px -10px oklch(0.51 0.2 268 / 0.55);
+}
+
+:root {
+  --background: oklch(0.982 0.004 264);
+  --foreground: oklch(0.2 0.02 266);
+  --card: oklch(1 0 0);
+  --primary: oklch(0.51 0.2 268);
+  --primary-foreground: oklch(0.99 0 0);
+  --primary-soft: oklch(0.955 0.03 268);
+  --muted: oklch(0.968 0.005 264);
+  --muted-foreground: oklch(0.53 0.018 264);
+  --accent: oklch(0.962 0.008 264);
+  --border: oklch(0.925 0.007 264);
+  --border-strong: oklch(0.87 0.01 264);
+  --ring: oklch(0.6 0.17 268);
+  --destructive: oklch(0.56 0.2 25);
+  --sidebar: oklch(0.205 0.032 270);
+  --sidebar-foreground: oklch(0.93 0.01 270);
+  --sidebar-muted: oklch(0.68 0.025 270);
+  --sidebar-accent: oklch(0.27 0.04 270);
+  --status-neutral: oklch(0.47 0.016 264);
+  --status-neutral-soft: oklch(0.955 0.005 264);
+  --status-info: oklch(0.52 0.16 252);
+  --status-info-soft: oklch(0.955 0.035 250);
+  --status-progress: oklch(0.52 0.18 296);
+  --status-progress-soft: oklch(0.955 0.04 296);
+  --status-warning: oklch(0.6 0.14 70);
+  --status-warning-soft: oklch(0.965 0.055 85);
+  --status-success: oklch(0.54 0.13 160);
+  --status-success-soft: oklch(0.96 0.045 160);
+  --status-danger: oklch(0.56 0.2 25);
+  --status-danger-soft: oklch(0.96 0.035 25);
+  --teal: oklch(0.52 0.1 195);
+  --teal-soft: oklch(0.96 0.035 195);
+}
+
+html,
+body {
+  background: var(--background);
+  color: var(--foreground);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11", "ss01";
+  -webkit-font-smoothing: antialiased;
+}
+
+::selection {
+  background: oklch(0.51 0.2 268 / 0.18);
+}
+
+@layer components {
+  .btn,
+  .btn-primary,
+  .btn-danger,
+  .btn-ghost {
+    @apply inline-flex h-9 items-center justify-center gap-1.5 rounded-lg px-3.5 text-[13px] font-semibold whitespace-nowrap transition-all duration-150 select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:cursor-not-allowed disabled:opacity-50;
+  }
+  .btn {
+    @apply border border-border bg-card text-foreground shadow-[0_1px_2px_oklch(0.25_0.04_266/0.05)] hover:border-border-strong hover:bg-muted;
+  }
+  .btn-primary {
+    @apply bg-primary text-primary-foreground shadow-[0_1px_2px_oklch(0.3_0.1_268/0.25),inset_0_1px_0_oklch(1_0_0/0.14)] hover:bg-[oklch(0.47_0.2_268)] active:translate-y-px;
+  }
+  .btn-danger {
+    @apply border border-status-danger/25 bg-card text-status-danger hover:border-status-danger/45 hover:bg-status-danger-soft;
+  }
+  .btn-ghost {
+    @apply text-muted-foreground hover:bg-muted hover:text-foreground;
+  }
+  .input {
+    @apply h-9 w-full rounded-lg border border-border bg-card px-3 text-[13.5px] text-foreground shadow-[0_1px_2px_oklch(0.25_0.04_266/0.04)] outline-none transition placeholder:text-muted-foreground/70 hover:border-border-strong focus:border-ring focus:ring-[3px] focus:ring-ring/15;
+  }
+  textarea.input {
+    @apply h-auto py-2;
+  }
+  select.input {
+    @apply appearance-none bg-[length:16px] bg-[right_0.6rem_center] bg-no-repeat pr-8;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23727a8c' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m7 10 5 5 5-5'/%3E%3C/svg%3E");
+  }
+  input[type="file"].input,
+  input[type="file"] {
+    @apply text-[13px] text-muted-foreground file:mr-3 file:h-8 file:cursor-pointer file:rounded-md file:border file:border-border file:bg-muted file:px-3 file:text-[12.5px] file:font-semibold file:text-foreground hover:file:bg-accent;
+  }
+  input[type="checkbox"] {
+    @apply size-4 rounded accent-primary;
+  }
+  .label {
+    @apply mb-1.5 block text-[12.5px] font-medium text-foreground/75;
+  }
+  .card {
+    @apply rounded-xl border border-border bg-card shadow-card;
+  }
+  .table {
+    @apply w-full border-separate border-spacing-0 text-[13.5px];
+  }
+  .table th {
+    @apply border-y border-border bg-muted/70 px-3 py-2 text-left text-[11px] font-semibold tracking-[0.06em] whitespace-nowrap text-muted-foreground uppercase first:rounded-l-lg first:border-l last:rounded-r-lg last:border-r;
+  }
+  .table td {
+    @apply border-b border-border/70 px-3 py-2.5 align-middle;
+  }
+  .table tbody tr {
+    @apply transition-colors hover:bg-muted/45;
+  }
+  .table tbody tr:last-child td {
+    @apply border-b-0;
+  }
+  .link {
+    @apply font-semibold text-primary decoration-primary/30 underline-offset-[3px] hover:underline;
+  }
+  .chip {
+    @apply inline-flex items-center gap-1 rounded-full border border-border bg-card px-2.5 py-1 text-xs font-medium text-foreground transition hover:border-border-strong hover:bg-muted;
+  }
+  .eyebrow {
+    @apply text-[11px] font-semibold tracking-[0.08em] text-muted-foreground uppercase;
+  }
+  .num {
+    font-variant-numeric: tabular-nums;
+  }
+  .hairline {
+    @apply border-border/70;
+  }
+  details > summary {
+    list-style: none;
+  }
+  details > summary::-webkit-details-marker {
+    display: none;
+  }
+}
+
+/* The brand surface used on sign-in screens and the phone header. */
+.brand-surface {
+  background:
+    radial-gradient(1200px 600px at 10% -10%, oklch(0.62 0.2 285 / 0.55), transparent 60%),
+    radial-gradient(900px 500px at 110% 10%, oklch(0.6 0.16 230 / 0.45), transparent 55%),
+    linear-gradient(160deg, oklch(0.34 0.14 270), oklch(0.22 0.07 268));
+}
+.brand-grid {
+  background-image:
+    linear-gradient(oklch(1 0 0 / 0.06) 1px, transparent 1px),
+    linear-gradient(90deg, oklch(1 0 0 / 0.06) 1px, transparent 1px);
+  background-size: 32px 32px;
+  mask-image: radial-gradient(ellipse at 30% 20%, black 20%, transparent 70%);
+}
+
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.rise {
+  animation: rise 0.35s cubic-bezier(0.2, 0.7, 0.2, 1) both;
+}
+@media (prefers-reduced-motion: reduce) {
+  .rise {
+    animation: none;
+  }
+}

@@ -13,6 +13,8 @@ import { addDays, dateLabel, duration, hhmm, isDate, monthLabel, monthOf } from 
 const SHOW = [
   ["all", "Everyone"],
   ["missing", "Missing punch"],
+  ["late", "Late"],
+  ["early", "Left early"],
   ["present", "Present"],
   ["absent", "Absent"],
   ["leave", "Leave"],
@@ -21,6 +23,8 @@ const SHOW = [
   ["ot", "With OT"],
 ] as const;
 
+/** "<n> min" above 0, else "—" (0 and null alike) */
+const minMark = (n: number | null) => (n && n > 0 ? <span className="font-semibold text-status-warning">{n} min</span> : "—");
 
 export default async function AttendancePage({ searchParams }: { searchParams: SearchParams }) {
   const ctx = await requireHr();
@@ -38,7 +42,17 @@ export default async function AttendancePage({ searchParams }: { searchParams: S
     .map((e) => ({ e, c: sheet.cells.get(e.id)!.get(date)! }))
     .filter(({ c }) => !c.blank)
     .filter(({ c }) =>
-      show === "all" ? true : show === "missing" ? c.missingPunch : show === "ot" ? c.otMin > 0 : c.status === show && !c.missingPunch,
+      show === "all"
+        ? true
+        : show === "missing"
+          ? c.missingPunch
+          : show === "late"
+            ? (c.lateMin ?? 0) > 0
+            : show === "early"
+              ? (c.earlyMin ?? 0) > 0
+              : show === "ot"
+                ? c.otMin > 0
+                : c.status === show && !c.missingPunch,
     );
 
   return (
@@ -60,6 +74,9 @@ export default async function AttendancePage({ searchParams }: { searchParams: S
                 Next day ›
               </Link>
             ) : null}
+            <Link className="btn" href={`/attendance/at${qs({ unit: unitId, date })}`}>
+              Who was in at an hour
+            </Link>
           </>
         }
       />
@@ -99,6 +116,8 @@ export default async function AttendancePage({ searchParams }: { searchParams: S
                 <th>In</th>
                 <th>Out</th>
                 <th>Worked</th>
+                <th>Late</th>
+                <th>Early</th>
                 {ctx.features.overtime ? <th>OT</th> : null}
                 <th>Status</th>
                 <th />
@@ -112,8 +131,10 @@ export default async function AttendancePage({ searchParams }: { searchParams: S
                   </td>
                   <td className="text-muted-foreground">{ctx.categoryById.get(e.categoryId)?.name}</td>
                   <td className="num font-medium">{hhmm(c.inAt)}</td>
-                  <td className="num font-medium">{c.outAt ? hhmm(c.outAt) : c.inAt && date === ctx.today ? <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-status-success"><span className="size-1.5 animate-pulse rounded-full bg-status-success" />at work</span> : "—"}</td>
+                  <td className="num font-medium">{c.openIn && date === ctx.today ? <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-status-success"><span className="size-1.5 animate-pulse rounded-full bg-status-success" />at work</span> : hhmm(c.outAt)}</td>
                   <td className="num text-muted-foreground">{c.workedMin ? duration(c.workedMin) : "—"}</td>
+                  <td className="num">{minMark(c.lateMin)}</td>
+                  <td className="num">{minMark(c.earlyMin)}</td>
                   {ctx.features.overtime ? <td className="num">{c.otMin ? <span className="font-semibold text-status-warning">{duration(c.otMin)}</span> : "—"}</td> : null}
                   <td>
                     <StatusPill status={c.status} missing={c.missingPunch} offReason={c.offReason} leaveCode={c.leaveCode} />

@@ -1,7 +1,9 @@
+import { Suspense } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { LogOut, ShieldCheck } from "lucide-react";
 import { logoutPlatform } from "@/app/actions/platform";
+import { BackButton, NavTracker } from "@/components/client";
 import { Avatar } from "@/components/ui";
 import { requirePlatformAdmin } from "@/lib/session";
 
@@ -36,7 +38,13 @@ export default async function ConsoleLayout({ children }: { children: React.Reac
           </div>
         </div>
       </header>
-      <main className="mx-auto max-w-6xl px-5 py-7">{children}</main>
+      <main className="mx-auto max-w-6xl px-5 py-7">
+        <Suspense fallback={null}>
+          <NavTracker />
+        </Suspense>
+        <BackButton className="mb-4" />
+        {children}
+      </main>
     </div>
   );
 }

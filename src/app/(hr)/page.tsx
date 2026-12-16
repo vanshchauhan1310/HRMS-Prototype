@@ -1,10 +1,11 @@
 import Link from "next/link";
-import { AlertTriangle, ArrowRight, Briefcase, Building2, CalendarOff, Clock3, Palmtree, Repeat2, Timer, UserCheck, UserX } from "lucide-react";
+import { AlertTriangle, ArrowRight, Briefcase, Building2, CalendarOff, Clock3, DoorOpen, Palmtree, Repeat2, Timer, UserCheck, UserX } from "lucide-react";
 import { db } from "@/db";
 import { FilterBar, UnitSelect } from "@/components/filters";
 import { Avatar, Card, Empty, Flash, Kpi, MonthBadge, PageHeader, Person } from "@/components/ui";
 import { loadSheet, type DayCell } from "@/lib/attendance";
 import { monthStates } from "@/lib/months";
+import { presenceAt } from "@/lib/presence";
 import { qs, readParams, type SearchParams } from "@/lib/params";
 import { canSeeUnit } from "@/lib/scope";
 import { requireHr } from "@/lib/session";
@@ -30,6 +31,8 @@ export default async function TodayPage({ searchParams }: { searchParams: Search
   const missing: { emp: (typeof sheet.employees)[number]; cell: DayCell }[] = [];
   const notIn: (typeof sheet.employees)[number][] = [];
   let otMonth = 0;
+  let insideNow = 0;
+  const now = new Date();
 
   for (const emp of sheet.employees) {
     const row = sheet.cells.get(emp.id)!;
@@ -41,6 +44,7 @@ export default async function TodayPage({ searchParams }: { searchParams: Search
         r.total += 1;
       }
       if (t.status === "absent") notIn.push(emp);
+      if (presenceAt(t, now, now) === "in") insideNow += 1;
     }
     for (const c of row.values()) {
       if (c.date >= monthStart) otMonth += c.otMin;
@@ -67,12 +71,20 @@ export default async function TodayPage({ searchParams }: { searchParams: Search
         <UnitSelect units={ctx.units} value={unitIds.length === 1 ? unitIds[0] : "all"} allowAll />
       </FilterBar>
 
-      <div className="mb-6 grid grid-cols-2 gap-3 md:grid-cols-4 xl:grid-cols-7">
+      <div className={`mb-6 grid grid-cols-2 gap-3 md:grid-cols-4 ${ctx.features.overtime ? "xl:grid-cols-8" : "xl:grid-cols-7"}`}>
         <Kpi label="Present" value={all.present} tone="success" icon={UserCheck} hint={`of ${all.total} employees`} share={expected ? all.present / expected : 0} />
         <Kpi label="Not in yet" value={all.absent} tone="danger" icon={UserX} hint="no punch today" share={expected ? all.absent / expected : 0} />
+        <Kpi
+          label="Inside now"
+          value={insideNow}
+          tone="success"
+          icon={DoorOpen}
+          hint="on site right now"
+          href={`/attendance/at${qs({ unit: unitIds.length === 1 ? unitIds[0] : undefined })}`}
+        />
         <Kpi label="Leave" value={all.leave} tone="info" icon={Palmtree} hint="approved for today" />
         <Kpi label="Comp-Off" value={all.comp_off} tone="progress" icon={Repeat2} hint="for an off day worked" />
-        <Kpi label="On-Duty" value={all.on_duty} tone="teal" icon={Briefcase} hint="away on work" />
+        <Kpi label="On-Duty" value={all.on_duty} tone="orange" icon={Briefcase} hint="away on work" />
         <Kpi label="Missing punch" value={all.missing} tone={all.missing ? "danger" : "neutral"} icon={AlertTriangle} hint="last 7 days" />
         {ctx.features.overtime ? (
           <Kpi label="OT this month" value={duration(otMonth)} tone="warning" icon={Timer} hint="categories that earn OT" href={`/overtime${qs({ unit: unitIds.length === 1 ? unitIds[0] : undefined })}`} />
@@ -80,7 +92,7 @@ export default async function TodayPage({ searchParams }: { searchParams: Search
       </div>
 
       <div className="grid gap-4 xl:grid-cols-2">
-        <Card title="Missing punches · last 7 days" icon={Clock3} subtitle="One punch only: fix these before the month is verified" flush>
+        <Card title="Missing punches · last 7 days" icon={Clock3} subtitle="A punch-out missing: fix these before the month is verified" flush>
           {missing.length === 0 ? (
             <div className="p-5">
               <Empty icon={UserCheck}>No missing punches. Good.</Empty>

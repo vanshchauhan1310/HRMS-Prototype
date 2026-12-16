@@ -1,5 +1,5 @@
 # ROQIT HRMS (simple), local prototype. Runs on this machine only: ports are published on 127.0.0.1.
-#   node tools/setup-env.mjs     (once: writes .env with random local secrets; never print it)
+#   node tools/setup-env.mjs     (writes .env with random local secrets, or adds missing keys to it; never print it)
 #   docker compose up -d
 #   open http://127.0.0.1:3100
 name: roqit-hrms
@@ -33,6 +33,11 @@ services:
       DATABASE_URL: postgres://hrms:${DB_PASSWORD}@db:5432/hrms
       SESSION_SECRET: ${SESSION_SECRET}
       SSO_SECRET: ${SSO_SECRET}
+      # Sign-in codes: the pepper keys their hash. OTP_DELIVERY=console writes codes to this app's log (dev only);
+      # the app refuses to start with it when HRMS_ENV=production or COOKIE_SECURE=1.
+      OTP_PEPPER: ${OTP_PEPPER}
+      OTP_DELIVERY: ${OTP_DELIVERY:-console}
+      HRMS_ENV: ${HRMS_ENV:-}
       DEFAULT_TENANT: ardee-engineering
       # Documents and payslips (a Docker volume; S3 on AWS)
       STORAGE_DIR: /app/storage

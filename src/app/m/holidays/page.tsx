@@ -18,7 +18,7 @@ export default async function MyHolidays() {
     .orderBy(asc(holidays.date));
   return (
     <main className="px-4 pt-5 pb-4">
-      <PhoneHeader title="Holidays" back="/m" sub={`${unit.name} · weekly off: ${DAYS[unit.weeklyOff]}`} />
+      <PhoneHeader title="Holidays" sub={`${unit.name} · weekly off: ${DAYS[unit.weeklyOff]}`} />
       {list.length === 0 ? (
         <p className="card p-6 text-center text-sm text-muted-foreground">No holidays listed yet.</p>
       ) : (

@@ -21,6 +21,7 @@ import {
 import type { Actor } from "./audit";
 import { loadFeatures, type FeatureKey, type Features } from "./features";
 import type { HrCtx } from "./hrctx";
+import { checkPending, PENDING_MAX_AGE_SEC, type OtpPending } from "./otp";
 import { requestRights, type RequestRights } from "./requests";
 import { allowedUnitIds } from "./scope";
 import { secretFromEnv, sign, unsign } from "./signed";
@@ -191,7 +192,8 @@ export const getEmployee = cache(async (): Promise<EmpPage | null> => {
     can: {
       checkin: f["employee-app.checkin"] && employee.phoneCheckin,
       leave: f.leave && category.leave,
-      leaveRequests: f["leave.requests"] && category.leave,
+      // Leave requests are open to every employee (REQ-009); balances still follow the switch and category.
+      leaveRequests: true,
       documents: f["documents.employee-view"] && category.documents,
       payslips: f.payslips && category.payslips,
       overtime: f.overtime && category.earnsOt,
@@ -228,6 +230,34 @@ export async function requirePlatformAdmin(): Promise<PlatformAdmin> {
 
 export async function setPlatformSession(adminId: string): Promise<void> {
   await setSession("platform", adminId, PLATFORM);
+}
+
+// ── "Code sent" cookies for OTP sign-in (REQ-001) ──────────────────
+// They carry the challenge id only, never the code.
+
+const OTP_COOKIE: Record<Kind, string> = { hr: "hrms_otp_hr", emp: "hrms_otp_emp", platform: "hrms_otp_platform" };
+
+/** tenantKey: the tenant id, or "platform" for the console. */
+export async function setOtpPending(kind: Kind, payload: { c: string; t: string }): Promise<void> {
+  const exp = Math.floor(Date.now() / 1000) + PENDING_MAX_AGE_SEC;
+  const value = sign({ c: payload.c, k: kind, t: payload.t, exp } satisfies OtpPending, secretFromEnv("SESSION_SECRET"));
+  (await cookies()).set(OTP_COOKIE[kind], value, {
+    httpOnly: true,
+    sameSite: "lax",
+    secure: process.env.COOKIE_SECURE === "1",
+    path: "/",
+    maxAge: PENDING_MAX_AGE_SEC,
+  });
+}
+
+export async function readOtpPending(kind: Kind, tenantKey: string): Promise<OtpPending | null> {
+  const raw = (await cookies()).get(OTP_COOKIE[kind])?.value;
+  const p = unsign<Partial<OtpPending>>(raw, secretFromEnv("SESSION_SECRET"));
+  return checkPending(p, kind, tenantKey, new Date()) ? p : null;
+}
+
+export async function clearOtpPending(kind: Kind): Promise<void> {
+  (await cookies()).delete(OTP_COOKIE[kind]);
 }
 
 export type { User };

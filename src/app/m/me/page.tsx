@@ -41,7 +41,7 @@ export default async function Me() {
           {rows.map(([k, v]) => (
             <div key={k} className="flex justify-between gap-3 px-4 py-3">
               <dt className="text-muted-foreground">{k}</dt>
-              <dd className="text-right font-medium">{v}</dd>
+              <dd className="min-w-0 text-right font-medium break-words">{v}</dd>
             </div>
           ))}
         </dl>
@@ -62,7 +62,7 @@ export default async function Me() {
                 <div className="mt-1 text-[11.5px] text-primary">Approves your requests</div>
               </div>
               {manager.mobile ? (
-                <a href={`tel:${manager.mobile}`} aria-label={`Call ${manager.name}`} className="grid size-10 place-items-center rounded-full bg-primary-soft text-primary transition active:scale-95">
+                <a href={`tel:${manager.mobile}`} aria-label={`Call ${manager.name}`} className="hit grid size-10 shrink-0 place-items-center rounded-full bg-primary-soft text-primary transition hover:bg-primary/15 active:scale-95">
                   <Phone aria-hidden className="size-4" />
                 </a>
               ) : null}
@@ -99,7 +99,7 @@ export default async function Me() {
                     <span className="absolute top-1/2 -left-[35px] grid size-7 -translate-y-1/2 place-items-center rounded-full bg-teal-soft text-teal ring-2 ring-card">
                       <UsersRound aria-hidden className="size-3.5" />
                     </span>
-                    <Link href="/m/team" className="flex items-center justify-between gap-2">
+                    <Link href="/m/team" className="hit flex items-center justify-between gap-2 rounded-lg transition hover:text-primary">
                       <span>
                         <span className="block text-[13px] leading-tight font-medium">
                           Your team · {team.length} {team.length === 1 ? "person" : "people"}

@@ -31,7 +31,7 @@ export default async function ImportPage({ searchParams }: { searchParams: Searc
             <li>All or nothing: if any row has a problem, nothing is imported and the problems are listed.</li>
             <li>An Employee ID that already exists updates that employee.</li>
             {ctx.isAdmin ? null : <li>You can import only into your own unit.</li>}
-            <li>Phone passwords are not in the file. Set them on each employee&apos;s page.</li>
+            <li>Employees sign in on the phone with the Mobile in this file.</li>
           </ul>
         </Card>
       </div>

@@ -2,6 +2,10 @@
 //   node tools/smoke.mjs
 // Uses puppeteer-core from the Ardee prototype's tools folder and the installed Chrome.
 // Reads logins from out/demo-logins.txt and SSO_SECRET from .env; prints neither.
+// HR sign-in is by one-time code (REQ-002): the code is read from the dev `[otp-dev]` lines in `docker logs roqit-hrms-app`.
+// Employees sign in on /m/login with their mobile and a code the same way (REQ-003), and ROQIT staff on /platform/login
+// with their email (REQ-004).
+import { execSync } from "node:child_process";
 import { createHmac, randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -15,9 +19,6 @@ const shots = join(root, "out", "screens");
 mkdirSync(shots, { recursive: true });
 
 const logins = readFileSync(join(root, "out", "demo-logins.txt"), "utf8");
-const pw = (email) => new RegExp(`${email.replace(/\./g, "\\.")} / (\\S+)`).exec(logins)[1];
-const ardeeEmpPw = /AE1001 \/ (\S+)/.exec(logins)[1];
-const demoEmpPw = /DM1001 … DM1004 \/ (\S+)/.exec(logins)[1];
 const ssoSecret = /^SSO_SECRET=(.+)$/m.exec(readFileSync(join(root, ".env"), "utf8"))[1].trim();
 
 let failures = 0;
@@ -50,12 +51,93 @@ async function waitPath(page, pred) {
 async function shot(page, name) {
   await page.screenshot({ path: join(shots, `${name}.png`), fullPage: true });
 }
-async function loginHr(page, base, email) {
+/** The tenant slug the dev code lines carry for a base URL (127.0.0.1 is the default tenant). */
+const tenantOf = (base) => (base === ARDEE ? "ardee-engineering" : new URL(base).hostname.split(".")[0]);
+const escRe = (v) => v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+/** Every dev code logged for this audience, tenant and identifier, oldest first. Never printed. */
+function otpCodesFromLogs(audience, tenant, to) {
+  const out = execSync("docker logs --since 20m roqit-hrms-app 2>&1", { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+  const re = new RegExp(`\\[otp-dev\\] audience=${audience} tenant=${escRe(tenant)} channel=\\w+ to=${escRe(to)} code=(\\d{6})`, "g");
+  return [...out.matchAll(re)].map((m) => m[1]);
+}
+/** Asks for a code on /login and returns the newest one sent for it (waits for its log line). */
+async function requestHrCode(page, base, identifier) {
+  const before = otpCodesFromLogs("hr", tenantOf(base), identifier).length;
   await go(page, `${base}/login`);
-  await page.type("input[name=email]", email);
-  await page.type("input[name=password]", pw(email));
+  // A code step left from earlier: start again.
+  if (await page.$("input[name=code]")) {
+    await page.$$eval("form button", (bs) => bs.find((b) => b.textContent.includes("Use a different email or mobile")).click());
+    await waitPath(page, () => !!document.querySelector("input[name=identifier]"));
+  }
+  await page.type("input[name=identifier]", identifier);
+  await page.click("form button.btn-primary");
+  await waitPath(page, () => !!document.querySelector("input[name=code]") || location.search.includes("err="));
+  for (let i = 0; i < 40; i++) {
+    const codes = otpCodesFromLogs("hr", tenantOf(base), identifier);
+    if (codes.length > before) return codes[codes.length - 1];
+    await new Promise((r) => setTimeout(r, 250));
+  }
+  throw new Error(`no code was sent for ${identifier} (${new URL(page.url()).searchParams.get("err") ?? "no message"})`);
+}
+/**
+ * HR sign-in by code. A session from an earlier sign-in in this run is reused (copied into the new browser
+ * context), because the 60-second cooldown and 5 codes per 15 minutes apply to the smoke test too.
+ */
+const hrSessions = new Map();
+async function loginHr(page, base, email) {
+  const key = `${base} ${email}`;
+  const saved = hrSessions.get(key);
+  if (saved) {
+    await page.setCookie(saved);
+    await go(page, `${base}/`);
+    if (new URL(page.url()).pathname === "/") return;
+  }
+  const code = await requestHrCode(page, base, email);
+  await page.type("input[name=code]", code);
   await page.click("form button.btn-primary");
   await waitPath(page, () => location.pathname === "/");
+  const c = (await page.cookies()).find((x) => x.name === "hrms_hr");
+  if (c) hrSessions.set(key, c);
+}
+
+/** The seed's employee mobiles: AE1063 → 9000000063 (the number after 1000, padded to 4 digits). */
+const mobileOf = (empCode) => `900000${String(Number(empCode.replace(/^\D+/, "")) - 1000).padStart(4, "0")}`;
+/**
+ * Employee sign-in on /m/login by mobile and code (REQ-003). As for HR, a session from earlier in this run is reused,
+ * because the cooldown and the limit of 5 codes per 15 minutes apply per mobile.
+ */
+const empSessions = new Map();
+async function loginEmp(page, base, empCode) {
+  const key = `${base} ${empCode}`;
+  const saved = empSessions.get(key);
+  if (saved) {
+    await page.setCookie(saved);
+    await go(page, `${base}/m`);
+    if (new URL(page.url()).pathname === "/m") return;
+  }
+  const mobile = mobileOf(empCode);
+  const to = `+91${mobile}`;
+  const before = otpCodesFromLogs("emp", tenantOf(base), to).length;
+  await go(page, `${base}/m/login`);
+  if (await page.$("input[name=code]")) {
+    await page.$$eval("form button", (bs) => bs.find((b) => b.textContent.includes("Use a different mobile")).click());
+    await waitPath(page, () => !!document.querySelector("input[name=mobile]"));
+  }
+  await page.type("input[name=mobile]", mobile);
+  await page.click("form button.btn-primary");
+  await waitPath(page, () => !!document.querySelector("input[name=code]") || location.search.includes("err="));
+  let code = null;
+  for (let i = 0; i < 40 && !code; i++) {
+    const codes = otpCodesFromLogs("emp", tenantOf(base), to);
+    if (codes.length > before) code = codes[codes.length - 1];
+    else await new Promise((r) => setTimeout(r, 250));
+  }
+  if (!code) throw new Error(`no code was sent for ${empCode} (${new URL(page.url()).searchParams.get("err") ?? "no message"})`);
+  await page.type("input[name=code]", code);
+  await page.click("form button.btn-primary");
+  await waitPath(page, () => location.pathname === "/m");
+  const c = (await page.cookies()).find((x) => x.name === "hrms_emp");
+  if (c) empSessions.set(key, c);
 }
 function ssoToken(email, tenant, { ttl = 60, nonce = randomBytes(16).toString("base64url") } = {}) {
   const body = Buffer.from(JSON.stringify({ email, tenant, nonce, exp: Math.floor(Date.now() / 1000) + ttl })).toString("base64url");
@@ -215,11 +297,7 @@ try {
     const { ctx, page } = await fresh();
     await page.setViewport({ width: 390, height: 844, isMobile: true, hasTouch: true });
     await ctx.overridePermissions(ARDEE, ["geolocation"]);
-    await go(page, `${ARDEE}/m/login`);
-    await page.type("input[name=code]", "AE1063");
-    await page.type("input[name=password]", ardeeEmpPw);
-    await page.click("form button.btn-primary");
-    await waitPath(page, () => location.pathname === "/m");
+    await loginEmp(page, ARDEE, "AE1063");
     await shot(page, "11-phone-home");
 
     await page.setGeolocation({ latitude: 18.75, longitude: 73.0352, accuracy: 10 });
@@ -241,11 +319,7 @@ try {
     await ctx.close();
 
     const { ctx: c2, page: p2 } = await fresh();
-    await go(p2, `${ARDEE}/m/login`);
-    await p2.type("input[name=code]", "AE1001");
-    await p2.type("input[name=password]", ardeeEmpPw);
-    await p2.click("form button.btn-primary");
-    await waitPath(p2, () => location.pathname === "/m");
+    await loginEmp(p2, ARDEE, "AE1001");
     check("phone: unit staff see 'face device', no button", (await text(p2)).includes("taken by the face device") && !(await text(p2)).includes("Check in"));
     await c2.close();
   }
@@ -311,11 +385,7 @@ try {
     await ctx.close();
 
     const { ctx: c2, page: p2 } = await fresh();
-    await go(p2, `${DEMO}/m/login`);
-    await p2.type("input[name=code]", "DM1001");
-    await p2.type("input[name=password]", demoEmpPw);
-    await p2.click("form button.btn-primary");
-    await waitPath(p2, () => location.pathname === "/m");
+    await loginEmp(p2, DEMO, "DM1001");
     const ph = {};
     for (const path of ["/m/leave", "/m/payslips", "/m/documents", "/m/requests", "/m/requests/new?type=regularise", "/m/team"]) ph[path] = await go(p2, DEMO + path);
     check("demo phone: leave, payslips, documents, requests and team are not there", Object.values(ph).every((x) => x === 404), JSON.stringify(ph));
@@ -340,11 +410,7 @@ try {
 
     const { ctx, page } = await fresh();
     await page.setViewport({ width: 390, height: 844, isMobile: true, hasTouch: true });
-    await go(page, `${ARDEE}/m/login`);
-    await page.type("input[name=code]", "AE1064");
-    await page.type("input[name=password]", ardeeEmpPw);
-    await page.click("form button.btn-primary");
-    await waitPath(page, () => location.pathname === "/m");
+    await loginEmp(page, ARDEE, "AE1064");
     let t = await text(page);
     check("phone: home shows leave, payslips and documents tiles", /Leave balance/.test(t) && /My payslips/.test(t) && /My documents/.test(t));
     const navLinks = await page.$$eval("nav", (ns) => [...ns[ns.length - 1].querySelectorAll("a")].map((a) => a.getAttribute("href")));
@@ -405,11 +471,7 @@ try {
     await c2.close();
 
     const { ctx: c3, page: p3 } = await fresh();
-    await go(p3, `${ARDEE}/m/login`);
-    await p3.type("input[name=code]", "AE1064");
-    await p3.type("input[name=password]", ardeeEmpPw);
-    await p3.click("form button.btn-primary");
-    await waitPath(p3, () => location.pathname === "/m");
+    await loginEmp(p3, ARDEE, "AE1064");
     await go(p3, `${ARDEE}/m/requests`);
     t = await text(p3);
     check("phone: the request shows Approved", t.includes("Approved"));
@@ -427,11 +489,7 @@ try {
     const phoneLogin = async (code) => {
       const { ctx, page } = await fresh();
       await page.setViewport({ width: 390, height: 844, isMobile: true, hasTouch: true });
-      await go(page, `${ARDEE}/m/login`);
-      await page.type("input[name=code]", code);
-      await page.type("input[name=password]", ardeeEmpPw);
-      await page.click("form button.btn-primary");
-      await waitPath(page, () => location.pathname === "/m");
+      await loginEmp(page, ARDEE, code);
       return { ctx, page };
     };
     const after = (page) => waitPath(page, () => location.search.includes("ok=") || location.search.includes("err="));
@@ -596,11 +654,7 @@ try {
 
     // The employee sees it on the phone
     const { ctx: c3, page: p3 } = await fresh();
-    await go(p3, `${ARDEE}/m/login`);
-    await p3.type("input[name=code]", "AE1001");
-    await p3.type("input[name=password]", ardeeEmpPw);
-    await p3.click("form button.btn-primary");
-    await waitPath(p3, () => location.pathname === "/m");
+    await loginEmp(p3, ARDEE, "AE1001");
     await go(p3, `${ARDEE}/m/documents`);
     t = await text(p3);
     const mine = await p3.evaluate(async (u) => (await fetch(u)).status, docUrl);
@@ -653,7 +707,6 @@ try {
 
   // ── ROQIT platform console ────────────────────────────────────
   {
-    const platformPw = /ops@roqit\.example \/ (\S+)/.exec(logins)[1];
     const st = await (async () => {
       const { ctx, page } = await fresh();
       const s = await go(page, `${DEMO}/platform/login`);
@@ -663,9 +716,20 @@ try {
     check("platform: not on a company's address", st === 404, `status ${st}`);
 
     const { ctx, page } = await fresh();
+    // Console sign-in by a code sent to the staff email (REQ-004): the code comes from the dev log line.
+    const before = otpCodesFromLogs("platform", "platform", "ops@roqit.example").length;
     await go(page, `${ARDEE}/platform/login`);
     await page.type("input[name=email]", "ops@roqit.example");
-    await page.type("input[name=password]", platformPw);
+    await page.click("form button.btn-primary");
+    await waitPath(page, () => !!document.querySelector("input[name=code]") || location.search.includes("err="));
+    let platformCode = null;
+    for (let i = 0; i < 40 && !platformCode; i++) {
+      const codes = otpCodesFromLogs("platform", "platform", "ops@roqit.example");
+      if (codes.length > before) platformCode = codes[codes.length - 1];
+      else await new Promise((r) => setTimeout(r, 250));
+    }
+    if (!platformCode) throw new Error(`no platform code was sent (${new URL(page.url()).searchParams.get("err") ?? "no message"})`);
+    await page.type("input[name=code]", platformCode);
     await page.click("form button.btn-primary");
     await waitPath(page, () => location.pathname === "/platform");
     let t = await text(page);
@@ -673,13 +737,11 @@ try {
     await shot(page, "29-platform");
 
     const slug = `smoke-${randomBytes(3).toString("hex")}`;
-    const adminPw = randomBytes(9).toString("base64url");
     await page.type("input[name=name]", "Smoke Test Co");
     await page.type("input[name=slug]", slug);
     await page.type("input[name=unitName]", "Main plant");
     await page.type("input[name=adminName]", "Smoke Admin");
     await page.type("input[name=adminEmail]", "admin@smoke.example");
-    await page.type("input[name=adminPassword]", adminPw);
     await page.$$eval("input[name=features]", (cs) => cs.forEach((c) => (c.checked = ["employee-app", "leave"].includes(c.value))));
     await page.$$eval("form button.btn-primary", (bs) => bs.find((b) => b.textContent.includes("Create company")).click());
     await waitPath(page, () => location.pathname.startsWith("/platform/tenants/") || location.search.includes("err="));
@@ -690,11 +752,7 @@ try {
 
     const base = `http://${slug}.localhost:3100`;
     const { ctx: c2, page: p2 } = await fresh();
-    await go(p2, `${base}/login`);
-    await p2.type("input[name=email]", "admin@smoke.example");
-    await p2.type("input[name=password]", adminPw);
-    await p2.click("form button.btn-primary");
-    await waitPath(p2, () => location.pathname === "/");
+    await loginHr(p2, base, "admin@smoke.example");
     let links = await p2.$$eval("a", (as) => as.map((a) => a.getAttribute("href")));
     check("new company: HR Admin signs in; Leave on, Payslips off", links.includes("/leave") && !links.includes("/payslips"));
     await go(p2, `${base}/settings/leave`);
@@ -730,11 +788,13 @@ try {
     await c2.close();
     const { ctx: c3, page: p3 } = await fresh();
     await go(p3, `${base}/login`);
-    await p3.type("input[name=email]", "admin@smoke.example");
-    await p3.type("input[name=password]", adminPw);
+    await p3.type("input[name=identifier]", "admin@smoke.example");
     await p3.click("form button.btn-primary");
     await waitPath(p3, () => location.search.includes("err=") || location.pathname === "/");
-    check("platform: a suspended company's HR can't sign in", new URL(p3.url()).pathname === "/login");
+    check(
+      "platform: a suspended company's HR can't sign in (no code)",
+      new URL(p3.url()).pathname === "/login" && (await text(p3)).includes("suspended") && !(await p3.$("input[name=code]")),
+    );
     await c3.close();
     await ctx.close();
   }

@@ -10,6 +10,10 @@ export const tenantSettingsSchema = z.object({
   leaveYearStartMonth: z.number().int().min(1).max(12).default(1),
   /** Days an employee may regularise in one week (Monday–Sunday), with the regularisation switch on. */
   regularisePerWeek: z.number().int().min(1).max(7).default(1),
+  /** Missed-punch fixes an employee may ask for in one week (Monday–Sunday), with the punch-fix switch on (REQ-019). */
+  punchFixPerWeek: z.number().int().min(1).max(7).default(2),
+  /** Grace for late and early marks: inside it a day isn't marked; past it, minutes count from the shift edge. */
+  graceMin: z.number().int().min(0).max(120).default(10),
 });
 
 export type TenantSettings = z.infer<typeof tenantSettingsSchema>;

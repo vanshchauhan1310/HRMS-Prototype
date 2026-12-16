@@ -8,7 +8,7 @@ import { audit } from "./audit";
 import { loadFeatures } from "./features";
 import { employeeInScope, type HrCtx } from "./hrctx";
 import { firstError } from "./ops-employees";
-import { assertAdmin, UserError } from "./scope";
+import { assertAdmin, assertNotOwnRecord, OWN_CHANGE, UserError } from "./scope";
 import { readSettings, tenantSettingsSchema } from "./tenant-settings";
 
 // ── Categories ──────────────────────────────────────────────────────
@@ -98,6 +98,7 @@ export async function setLeaveOpening(db: Db, ctx: HrCtx, input: { employeeId: s
   if (!Number.isFinite(input.days) || input.days < 0 || input.days > 365) throw new UserError("Opening days: 0 to 365.");
   if (!Number.isInteger(input.year) || input.year < 2000 || input.year > 2100) throw new UserError("Pick the leave year.");
   const emp = await employeeInScope(db, ctx, input.employeeId);
+  assertNotOwnRecord(ctx.user, emp.id, OWN_CHANGE);
   const [type] = await db.select().from(leaveTypes).where(and(eq(leaveTypes.tenantId, ctx.tenantId), eq(leaveTypes.id, input.leaveTypeId)));
   if (!type) throw new UserError("Leave type not found.");
   const days = Math.round(input.days * 100) / 100;

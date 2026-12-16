@@ -107,9 +107,6 @@ export default async function PlatformHome({ searchParams }: { searchParams: Sea
             <Field label="HR Admin's email">
               <input name="adminEmail" type="email" required className="input" />
             </Field>
-            <Field label="HR Admin's first password">
-              <input name="adminPassword" type="text" autoComplete="off" required minLength={6} className="input" />
-            </Field>
           </div>
           <fieldset>
             <legend className="label">Switched on from the start</legend>

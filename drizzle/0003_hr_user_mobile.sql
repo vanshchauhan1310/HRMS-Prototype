@@ -1,0 +1,1 @@
+ALTER TABLE "users" ADD COLUMN "mobile" text DEFAULT '' NOT NULL;

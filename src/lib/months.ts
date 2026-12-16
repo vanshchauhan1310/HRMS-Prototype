@@ -46,8 +46,7 @@ export async function verifyMonth(db: Db, a: MonthArgs): Promise<void> {
     if (lock && lock.status !== "open") throw new UserError(`${monthLabel(a.month)} is already ${lock.status}.`);
     const days = monthDays(a.month);
     const sheet = await loadSheet(tx, { tenantId: a.tenantId, unitIds: [a.unitId], from: days[0], to: days[days.length - 1], today: a.today });
-    let missing = 0;
-    for (const row of sheet.cells.values()) for (const c of row.values()) if (c.missingPunch) missing++;
+    const missing = countMissing(sheet.cells);
     if (missing > 0) throw new UserError(`${missing} missing punch${missing === 1 ? "" : "es"} left in ${monthLabel(a.month)}. Fix them first.`);
     const now = new Date();
     await tx
@@ -61,6 +60,12 @@ export async function verifyMonth(db: Db, a: MonthArgs): Promise<void> {
   });
 }
 
+function countMissing(cells: Map<string, Map<string, { missingPunch: boolean }>>): number {
+  let missing = 0;
+  for (const row of cells.values()) for (const c of row.values()) if (c.missingPunch) missing++;
+  return missing;
+}
+
 export async function lockMonth(db: Db, a: MonthArgs): Promise<number> {
   return db.transaction(async (tx) => {
     const lock = await getMonthLock(tx, a.tenantId, a.unitId, a.month);
@@ -69,6 +74,11 @@ export async function lockMonth(db: Db, a: MonthArgs): Promise<number> {
     const from = days[0];
     const to = days[days.length - 1];
     const sheet = await loadSheet(tx, { tenantId: a.tenantId, unitIds: [a.unitId], from, to, today: a.today });
+    // A month verified before pairs (REQ-016) may now have odd-count days: re-check, as verifyMonth does.
+    const missing = countMissing(sheet.cells);
+    if (missing > 0) {
+      throw new UserError(`${missing} missing punch${missing === 1 ? "" : "es"} left in ${monthLabel(a.month)}. Fix them first. Reopen the month to fix them.`);
+    }
     await deleteSnapshot(tx, a.tenantId, a.unitId, from, to);
     const rows: (typeof attendanceDays.$inferInsert)[] = [];
     for (const [employeeId, row] of sheet.cells) {
@@ -88,6 +98,8 @@ export async function lockMonth(db: Db, a: MonthArgs): Promise<number> {
           missingPunch: c.missingPunch,
           regularised: c.regularised,
           offReason: c.offReason,
+          lateMin: c.lateMin,
+          earlyMin: c.earlyMin,
         });
       }
     }

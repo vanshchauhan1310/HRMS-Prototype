@@ -25,9 +25,9 @@ export const hrRole = pgEnum("hr_role", ["hr_admin", "unit_hr"]);
  * regularise marks a short day or a missed punch-out as a full present day.
  * comp_off_claim earns one comp-off day for working on a weekly off or holiday; it doesn't change that day.
  */
-export const entryType = pgEnum("entry_type", ["leave", "comp_off", "on_duty", "regularise", "comp_off_claim"]);
+export const entryType = pgEnum("entry_type", ["leave", "comp_off", "on_duty", "regularise", "comp_off_claim", "punch_fix"]);
 export const entryStatus = pgEnum("entry_status", ["pending", "approved", "rejected", "cancelled"]);
-export const punchSource = pgEnum("punch_source", ["device", "phone", "manual"]);
+export const punchSource = pgEnum("punch_source", ["device", "phone", "manual", "web"]);
 export const monthStatus = pgEnum("month_status", ["open", "verified", "locked"]);
 export const dayStatus = pgEnum("day_status", ["present", "absent", "leave", "comp_off", "on_duty", "off"]);
 export const unitKind = pgEnum("unit_kind", ["factory", "remote"]);
@@ -72,7 +72,6 @@ export const platformAdmins = pgTable("platform_admins", {
   id: id(),
   email: text("email").notNull().unique(),
   name: text("name").notNull(),
-  passwordHash: text("password_hash"),
   active: boolean("active").notNull().default(true),
   createdAt: createdAt(),
 });
@@ -161,7 +160,6 @@ export const employees = pgTable(
     phoneCheckin: boolean("phone_checkin").notNull().default(false),
     /** Reporting manager: another employee of the same tenant (managers switch). Phone requests go to them first. */
     managerId: uuid("manager_id").references((): AnyPgColumn => employees.id),
-    passwordHash: text("password_hash"),
     createdAt: createdAt(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
@@ -182,11 +180,17 @@ export const users = pgTable(
     role: hrRole("role").notNull(),
     /** Required for unit_hr; null for hr_admin */
     unitId: uuid("unit_id").references(() => units.id),
-    passwordHash: text("password_hash"),
+    /** For SMS sign-in codes, normalised (+91…); '' when none */
+    mobile: text("mobile").notNull().default(""),
+    /** The HR user's own employee record (REQ-010): no deciding or editing their own record. Their own leave and check-in are on `/m`. */
+    employeeId: uuid("employee_id").references(() => employees.id),
     active: boolean("active").notNull().default(true),
     createdAt: createdAt(),
   },
-  (t) => [uniqueIndex("users_tenant_email").on(t.tenantId, t.email)],
+  (t) => [
+    uniqueIndex("users_tenant_email").on(t.tenantId, t.email),
+    uniqueIndex("users_tenant_employee").on(t.tenantId, t.employeeId).where(sql`${t.employeeId} is not null`),
+  ],
 );
 
 /** Face devices. The serial is unique across tenants: a device's push names only its serial. */
@@ -321,6 +325,8 @@ export const entries = pgTable(
     decidedByEmployeeId: uuid("decided_by_employee_id").references(() => employees.id),
     decidedAt: timestamp("decided_at", { withTimezone: true }),
     decisionNote: text("decision_note"),
+    /** The real time of a forgotten punch (type = punch_fix only, REQ-019); the punch is added on approval */
+    punchAt: timestamp("punch_at", { withTimezone: true }),
     createdAt: createdAt(),
   },
   (t) => [index("entries_tenant_employee").on(t.tenantId, t.employeeId, t.fromDate)],
@@ -362,6 +368,9 @@ export const attendanceDays = pgTable(
     /** A short day or missed punch-out regularised: present, worked = the shift */
     regularised: boolean("regularised").notNull().default(false),
     offReason: text("off_reason"),
+    /** Minutes late / left early against the shift when locked (null = not measured, or locked before 0007) */
+    lateMin: integer("late_min"),
+    earlyMin: integer("early_min"),
   },
   (t) => [primaryKey({ columns: [t.employeeId, t.date] }), index("attendance_days_tenant_unit").on(t.tenantId, t.unitId, t.date)],
 );
@@ -455,6 +464,46 @@ export const ssoNonces = pgTable("sso_nonces", {
   nonce: text("nonce").primaryKey(),
   usedAt: timestamp("used_at", { withTimezone: true }).notNull().defaultNow(),
 });
+
+export const otpAudience = pgEnum("otp_audience", ["hr", "emp", "platform"]);
+export const otpChannel = pgEnum("otp_channel", ["email", "sms"]);
+
+/** One-time sign-in codes (src/lib/ops-otp.ts). Only the HMAC of the code is stored, never the code. */
+export const otpCodes = pgTable(
+  "otp_codes",
+  {
+    id: id(),
+    /** Null only for the platform console */
+    tenantId: uuid("tenant_id").references(() => tenants.id),
+    audience: otpAudience("audience").notNull(),
+    /** Normalised email or mobile, as entered */
+    identifier: text("identifier").notNull(),
+    channel: otpChannel("channel").notNull(),
+    /** The user, employee or platform admin it signs in; null when no account matched */
+    subjectId: uuid("subject_id"),
+    codeHash: text("code_hash").notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    attempts: integer("attempts").notNull().default(0),
+    consumedAt: timestamp("consumed_at", { withTimezone: true }),
+    createdAt: createdAt(),
+  },
+  (t) => [index("otp_codes_lookup").on(t.audience, t.tenantId, t.identifier, t.createdAt)],
+);
+
+/** What ROQIT platform staff do that belongs to no tenant (REQ-004: console sign-ins). Tenant actions stay in audit_log. */
+export const platformAudit = pgTable(
+  "platform_audit",
+  {
+    id: id(),
+    at: timestamp("at", { withTimezone: true }).notNull().defaultNow(),
+    /** The platform admin; null if not known */
+    actorId: uuid("actor_id"),
+    actorName: text("actor_name").notNull().default(""),
+    action: text("action").notNull(),
+    details: jsonb("details").$type<Record<string, unknown>>().notNull().default({}),
+  },
+  (t) => [index("platform_audit_at").on(t.at)],
+);
 
 export type Tenant = typeof tenants.$inferSelect;
 export type Unit = typeof units.$inferSelect;

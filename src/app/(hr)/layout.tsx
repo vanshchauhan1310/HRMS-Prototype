@@ -1,12 +1,13 @@
+import { Suspense } from "react";
 import { and, eq, inArray } from "drizzle-orm";
 import Image from "next/image";
 import { LogOut, Search } from "lucide-react";
 import { logoutHr } from "@/app/actions/auth";
 import { db } from "@/db";
 import { employees, entries } from "@/db/schema";
+import { BackButton, NavTracker } from "@/components/client";
 import { SideNav, TopNav, type NavItem } from "@/components/nav";
 import { Avatar } from "@/components/ui";
-import { anyRequests } from "@/lib/requests";
 import { ROLE_LABEL } from "@/lib/scope";
 import { requireHr } from "@/lib/session";
 import { dateLabel } from "@/lib/time";
@@ -16,8 +17,8 @@ export default async function HrLayout({ children }: { children: React.ReactNode
   const unitName = ctx.user.role === "unit_hr" ? ctx.units[0]?.name : null;
   const f = ctx.features;
   let pending = 0;
-  const requestsOn = anyRequests(f);
-  if (requestsOn && ctx.allowed.length) {
+  // Requests are on in every tenant (REQ-009): leave is open to every employee.
+  if (ctx.allowed.length) {
     const rows = await db
       .select({ id: entries.id })
       .from(entries)
@@ -27,7 +28,7 @@ export default async function HrLayout({ children }: { children: React.ReactNode
   }
   const items: NavItem[] = [
     { href: "/", label: "Today", icon: "today", group: "Overview" },
-    ...(requestsOn ? [{ href: "/requests", label: "Requests", icon: "requests", badge: pending, group: "Overview" } as NavItem] : []),
+    { href: "/requests", label: "Requests", icon: "requests", badge: pending, group: "Overview" },
     { href: "/employees", label: "Employees", icon: "employees", group: "Workforce" },
     ...(f.managers ? [{ href: "/people", label: "Org chart", icon: "org", group: "Workforce" } as NavItem] : []),
     { href: "/attendance", label: "Attendance", icon: "attendance", group: "Workforce" },
@@ -92,7 +93,13 @@ export default async function HrLayout({ children }: { children: React.ReactNode
           </form>
         </header>
         <TopNav items={items} />
-        <main className="mx-auto max-w-[1440px] px-4 py-6 md:px-8 md:py-7">{children}</main>
+        <main className="mx-auto max-w-[1440px] px-4 py-6 md:px-8 md:py-7">
+          <Suspense fallback={null}>
+            <NavTracker />
+          </Suspense>
+          <BackButton className="mb-4" />
+          {children}
+        </main>
       </div>
     </div>
   );

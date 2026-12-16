@@ -40,4 +40,18 @@ export function pickUnits(allowed: string[], chosen: string | undefined | null):
   return allowed;
 }
 
+/** The HR user's own linked employee record (REQ-010). False when the user has no link. */
+export function isOwnRecord(user: { employeeId?: string | null }, employeeId: string | null | undefined): boolean {
+  return !!user.employeeId && user.employeeId === employeeId;
+}
+
+/** Refuses an HR change to the user's own linked record (REQ-010 #8, #13). */
+export function assertNotOwnRecord(user: { employeeId?: string | null }, employeeId: string, message: string): void {
+  if (isOwnRecord(user, employeeId)) throw new Forbidden(message);
+}
+
+export const OWN_ADD = "Ask another HR user to add this for you, or ask for it on the phone app.";
+export const OWN_REMOVE = "Ask another HR user to remove this for you.";
+export const OWN_CHANGE = "Ask another HR user to change your own record.";
+
 export const ROLE_LABEL: Record<HrRole, string> = { hr_admin: "HR Admin", unit_hr: "Unit HR" };

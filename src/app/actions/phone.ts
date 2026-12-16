@@ -13,7 +13,7 @@ export async function phonePunchAction(pos: { lat: number; lng: number; accuracy
   const ctx = await getEmployee();
   if (!ctx) return { ok: false, message: "Please sign in again." };
   if (!ctx.can.checkin) return { ok: false, message: "Phone check-in is not on for you. Your attendance comes from the face device." };
-  return phonePunch(db, ctx.employee, { lat: Number(pos.lat), lng: Number(pos.lng), accuracy: Number(pos.accuracy) });
+  return phonePunch(db, ctx.employee, { lat: Number(pos.lat), lng: Number(pos.lng), accuracy: Number(pos.accuracy) }, new Date(), "phone");
 }
 
 const str = (fd: FormData, k: string) => String(fd.get(k) ?? "").trim();
@@ -30,7 +30,7 @@ async function run(okPath: string, errPath: string, fn: () => Promise<string>): 
   redirect(err ? withMessage(errPath, "err", err) : withMessage(okPath, "ok", msg));
 }
 
-/** Leave, comp-off, comp-off claim, on-duty or regularisation: one form, one action. */
+/** Leave, comp-off, comp-off claim, on-duty, regularisation or a missed-punch fix: one form, one action. */
 export async function submitRequestAction(fd: FormData) {
   const ctx = await requireEmployee();
   const kind = str(fd, "kind") as RequestKind;
@@ -43,6 +43,7 @@ export async function submitRequestAction(fd: FormData) {
       to: str(fd, "to") || undefined,
       note: str(fd, "note"),
       leaveTypeId: str(fd, "leaveTypeId") || undefined,
+      time: str(fd, "time") || undefined,
       today: ctx.today,
     });
     const days = kind === "leave" || kind === "comp_off" || kind === "on_duty" ? ` for ${r.days} day${r.days === 1 ? "" : "s"}` : "";

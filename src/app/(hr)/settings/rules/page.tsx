@@ -33,6 +33,14 @@ export default async function RulesPage({ searchParams }: { searchParams: Search
               </select>
             </Field>
           </div>
+          <div className="grid gap-4 border-t border-border pt-4 sm:grid-cols-3">
+            <Field
+              label="Grace for late and early (minutes)"
+              hint="Coming in up to this many minutes after the shift starts, or leaving this many minutes before it ends, isn't marked. Past that, the minutes count from the shift start or end."
+            >
+              <input name="graceMin" type="number" min={0} max={120} defaultValue={s.graceMin} required className="input" />
+            </Field>
+          </div>
           {ctx.features["employee-app.regularise"] ? (
             <div className="grid gap-4 border-t border-border pt-4 sm:grid-cols-3">
               <Field label="Regularisations allowed per week" hint="Monday to Sunday. Each one counts the day as present with full shift hours.">
@@ -47,6 +55,21 @@ export default async function RulesPage({ searchParams }: { searchParams: Search
             </div>
           ) : (
             <input type="hidden" name="regularisePerWeek" value={s.regularisePerWeek} />
+          )}
+          {ctx.features["employee-app.punch-fix"] ? (
+            <div className="grid gap-4 border-t border-border pt-4 sm:grid-cols-3">
+              <Field label="Missed-punch fixes a week" hint="Monday to Sunday. Each approved fix adds the forgotten punch at the time the employee gives.">
+                <select name="punchFixPerWeek" defaultValue={String(s.punchFixPerWeek)} className="input">
+                  {[1, 2, 3, 4, 5, 6, 7].map((k) => (
+                    <option key={k} value={k}>
+                      {k} {k === 1 ? "fix" : "fixes"} a week
+                    </option>
+                  ))}
+                </select>
+              </Field>
+            </div>
+          ) : (
+            <input type="hidden" name="punchFixPerWeek" value={s.punchFixPerWeek} />
           )}
           <p className="text-xs text-muted-foreground">
             Example with {s.otMinMinutes} and {s.otStepMinutes}: 25 extra minutes give {s.otMinMinutes > 25 ? "no" : `${Math.floor(25 / s.otStepMinutes) * s.otStepMinutes} min`} OT; 75 extra minutes give{" "}

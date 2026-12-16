@@ -71,6 +71,8 @@ export async function saveRulesAction(fd: FormData) {
       otStepMinutes: num(fd, "otStepMinutes"),
       leaveYearStartMonth: num(fd, "leaveYearStartMonth"),
       regularisePerWeek: num(fd, "regularisePerWeek"),
+      punchFixPerWeek: num(fd, "punchFixPerWeek"),
+      graceMin: num(fd, "graceMin"),
     }),
   );
 }

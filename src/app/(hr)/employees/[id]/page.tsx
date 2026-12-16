@@ -1,22 +1,23 @@
 import { and, asc, desc, eq, inArray, isNull } from "drizzle-orm";
 import Link from "next/link";
-import { CalendarRange, ChevronDown, Eye, FileText, FolderLock, History, KeyRound, Network, Palmtree, Upload, UserRound, Wallet } from "lucide-react";
+import { CalendarPlus, CalendarRange, ChevronDown, Eye, FileText, FolderLock, History, Network, Palmtree, Smartphone, Upload, UserRound, Wallet } from "lucide-react";
 import { notFound } from "next/navigation";
 import { setLeaveOpeningAction } from "@/app/actions/config";
+import { applyLeaveAction } from "@/app/actions/hr";
 import { removeDocumentAction, replaceDocumentAction, uploadDocumentAction } from "@/app/actions/files";
-import { setEmployeePasswordAction } from "@/app/actions/hr";
 import { db } from "@/db";
 import { auditLog, documentTypes, documents, payslips, shifts, users } from "@/db/schema";
+import { LeaveFields } from "@/components/apply-leave";
 import { EmployeeForm } from "@/components/employee-form";
 import { LeaveTable } from "@/components/leave-table";
 import { Avatar, Badge, Card, Empty, Field, Flash } from "@/components/ui";
 import { loadSheet, totalsOf } from "@/lib/attendance";
 import { employeeInScope } from "@/lib/hrctx";
-import { leaveYearLabel, loadLeaveBook } from "@/lib/leave";
-import { MIN_PASSWORD_LENGTH } from "@/lib/password";
+import { leaveChoice, leaveYearLabel, loadLeaveBook } from "@/lib/leave";
+import { hasUsableMobile, maskMobile } from "@/lib/otp";
 import { directReports, managerChoices, reportingChain } from "@/lib/people";
 import { qs, readParams, type SearchParams } from "@/lib/params";
-import { UserError } from "@/lib/scope";
+import { isOwnRecord, UserError } from "@/lib/scope";
 import { requireHr } from "@/lib/session";
 import { dateLabel, duration, monthLabel, monthOf } from "@/lib/time";
 
@@ -56,6 +57,9 @@ export default async function EmployeePage({ params, searchParams }: { params: P
 
   const book = f.leave ? await loadLeaveBook(db, ctx.tenantId, [emp], ctx.today) : null;
   const leaveRows = book?.rows.get(emp.id) ?? [];
+  // REQ-011: HR applies leave here for any active employee in its units, except its own linked record.
+  const canApply = emp.active && !isOwnRecord(ctx.user, emp.id);
+  const typed = !!book && leaveChoice(f, category, book.types).kind === "typed";
 
   const docTypes = f.documents
     ? await db.select().from(documentTypes).where(and(eq(documentTypes.tenantId, ctx.tenantId), eq(documentTypes.active, true))).orderBy(asc(documentTypes.sort), asc(documentTypes.name))
@@ -152,6 +156,12 @@ export default async function EmployeePage({ params, searchParams }: { params: P
           <Card title="Details" icon={UserRound} subtitle="Changes are kept in the history">
             <EmployeeForm employee={emp} units={ctx.units} shifts={shiftRows} categories={ctx.categories} phoneCheckin={f["employee-app.checkin"]} managers={choices} />
           </Card>
+
+          {canApply ? (
+            <Card title="Apply leave" icon={CalendarPlus} subtitle={typed ? "Checked against the balance; approved at once" : "Plain leave, no balance kept; approved at once"}>
+              <LeaveFields action={applyLeaveAction} back={`/employees/${emp.id}`} employeeId={emp.id} rows={typed ? leaveRows : []} today={ctx.today} />
+            </Card>
+          ) : null}
 
           {book && category?.leave ? (
             <Card title={`Leave · ${leaveYearLabel(book.year, book.startMonth)}`} icon={Palmtree} subtitle="Got, taken, pending and what is left">
@@ -316,7 +326,15 @@ export default async function EmployeePage({ params, searchParams }: { params: P
               ) : null}
             </Card>
           ) : null}
-          <Card title={`${monthLabel(month)} so far`} icon={CalendarRange}>
+          <Card
+            title={`${monthLabel(month)} so far`}
+            icon={CalendarRange}
+            actions={
+              <Link className="link text-xs" href={`/employees/${emp.id}/attendance`}>
+                In and out by day ›
+              </Link>
+            }
+          >
             <dl className="grid grid-cols-2 gap-2.5">
               {(
                 [
@@ -360,19 +378,19 @@ export default async function EmployeePage({ params, searchParams }: { params: P
           ) : null}
 
           {f["employee-app"] ? (
-            <Card title="Phone app password" icon={KeyRound}>
-              <p className="mb-3 text-xs text-muted-foreground">
-                The employee signs in on the phone with Employee ID <span className="font-mono font-semibold text-foreground">{emp.code}</span> and this password.{" "}
-                {emp.passwordHash ? "A password is set; setting a new one replaces it." : "No password yet."}
+            hasUsableMobile(emp.mobile) ? (
+              <p className="flex items-start gap-2 rounded-xl border border-border bg-card px-3.5 py-3 text-xs text-muted-foreground shadow-card">
+                <Smartphone aria-hidden className="mt-px size-3.5 shrink-0" />
+                <span>
+                  Signs in on the phone with a code sent to <span className="font-semibold text-foreground">{maskMobile(emp.mobile)}</span>
+                </span>
               </p>
-              <form action={setEmployeePasswordAction} className="flex items-end gap-2">
-                <input type="hidden" name="id" value={emp.id} />
-                <Field label="New password" className="flex-1">
-                  <input name="password" type="text" autoComplete="off" required minLength={MIN_PASSWORD_LENGTH} className="input" />
-                </Field>
-                <button className="btn-primary">Set</button>
-              </form>
-            </Card>
+            ) : (
+              <p className="flex items-start gap-2 rounded-xl bg-status-warning-soft px-3.5 py-3 text-xs font-medium text-status-warning">
+                <Smartphone aria-hidden className="mt-px size-3.5 shrink-0" />
+                <span>No mobile on record: add one so they can sign in on the phone.</span>
+              </p>
+            )
           ) : null}
 
           <Card title="History" icon={History} subtitle="Last 15 changes">

@@ -154,7 +154,7 @@ export default async function RegisterPage({ searchParams }: { searchParams: Sea
                     <div className="font-normal">{dayName(d).slice(0, 2)}</div>
                   </th>
                 ))}
-                {["P", "A", "L", "CO", "OD", "Miss"].map((h) => (
+                {["P", "A", "L", "CO", "OD", "Miss", "Late", "Early"].map((h) => (
                   <th key={h} className="w-9 border-b border-border bg-muted px-1 py-2 text-center font-semibold">
                     {h}
                   </th>
@@ -175,14 +175,18 @@ export default async function RegisterPage({ searchParams }: { searchParams: Sea
                       if (c.blank) return <td key={d} className="border-b border-border/70 px-0.5 py-0.5" />;
                       const code = c.missingPunch ? "P!" : statusCode(c);
                       const tone = c.missingPunch ? "bg-status-danger-soft text-status-danger ring-1 ring-status-danger/60" : STATUS_TONE[c.status];
+                      const late = c.lateMin ?? 0;
+                      const early = c.earlyMin ?? 0;
+                      const title = [e.name, d, late > 0 ? `Late ${late} min` : "", early > 0 ? `Left early ${early} min` : ""].filter(Boolean).join(" · ");
                       return (
                         <td key={d} className="border-b border-border/70 px-0.5 py-0.5 text-center">
                           <a
                             href={`/attendance/day${qs({ e: e.id, d })}`}
-                            title={`${e.name} · ${d}`}
-                            className={`block rounded-md px-0.5 py-1 font-semibold transition hover:scale-110 hover:shadow-card ${tone}`}
+                            title={title}
+                            className={`relative block rounded-md px-0.5 py-1 font-semibold transition hover:scale-110 hover:shadow-card ${tone}`}
                           >
                             {code}
+                            {late > 0 || early > 0 ? <span aria-hidden className="absolute top-0.5 right-0.5 size-1.5 rounded-full bg-status-warning" /> : null}
                           </a>
                         </td>
                       );
@@ -193,6 +197,8 @@ export default async function RegisterPage({ searchParams }: { searchParams: Sea
                     <td className="num border-b border-border/70 text-center">{t.comp_off}</td>
                     <td className="num border-b border-border/70 text-center">{t.on_duty}</td>
                     <td className={`num border-b border-border/70 text-center ${t.missing ? "font-semibold text-status-danger" : "text-muted-foreground"}`}>{t.missing}</td>
+                    <td className={`num border-b border-border/70 text-center ${t.late ? "font-semibold text-status-warning" : "text-muted-foreground"}`}>{t.late}</td>
+                    <td className={`num border-b border-border/70 text-center ${t.early ? "font-semibold text-status-warning" : "text-muted-foreground"}`}>{t.early}</td>
                   </tr>
                 );
               })}
@@ -202,7 +208,8 @@ export default async function RegisterPage({ searchParams }: { searchParams: Sea
       )}
       <p className="mt-3 text-xs text-muted-foreground">
         P Present · A Absent · {ctx.features.leave ? "PL, CL, SL … Leave by type" : "L Leave"} · CO Comp-Off · OD On-Duty · WO Weekly off · H Holiday ·{" "}
-        <span className="font-bold text-status-danger">P!</span> Missing punch. Click a day to open it.
+        <span className="font-bold text-status-danger">P!</span> Missing punch ·{" "}
+        <span className="font-bold text-status-warning">•</span> Late or left early (more than {ctx.settings.graceMin} min past the shift start or before its end). Click a day to open it.
       </p>
     </>
   );

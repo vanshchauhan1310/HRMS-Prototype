@@ -14,7 +14,7 @@ import { activeManagerOf } from "@/lib/people";
 import { REQUEST_KINDS, requestDates } from "@/lib/requests";
 import { ENTRY_LABEL } from "@/lib/rules";
 import { requireEmployee } from "@/lib/session";
-import { ago } from "@/lib/time";
+import { ago, hhmm } from "@/lib/time";
 
 export default async function MyRequests({ searchParams }: { searchParams: SearchParams }) {
   const ctx = await requireEmployee();
@@ -37,7 +37,7 @@ export default async function MyRequests({ searchParams }: { searchParams: Searc
 
   return (
     <main className="px-4 pt-5 pb-4">
-      <PhoneHeader title="Requests" sub="Leave, comp-off, on-duty and regularisation, in one place." />
+      <PhoneHeader title="Requests" sub="Leave, comp-off, on-duty, regularisation and missed punches, in one place." />
       <Flash ok={q("ok")} err={q("err")} />
 
       <div className="card rise mb-5 flex items-center gap-3 p-3.5">
@@ -56,17 +56,17 @@ export default async function MyRequests({ searchParams }: { searchParams: Searc
       </div>
 
       <h2 className="eyebrow mb-2.5 px-1">New request</h2>
-      <nav className="grid grid-cols-2 gap-2.5">
+      <nav className="grid grid-cols-2 gap-2.5 lg:grid-cols-4">
         {kinds.map((k, i) => (
           <Link
             key={k}
             href={`/m/requests/new?type=${k}`}
-            className={`card rise flex items-center gap-3 p-3.5 transition active:scale-[0.98] ${kinds.length % 2 === 1 && i === kinds.length - 1 ? "col-span-2" : ""}`}
+            className={`card rise flex min-w-0 items-center gap-3 p-3.5 transition hover:border-border-strong hover:bg-muted/30 active:scale-[0.98] ${kinds.length % 2 === 1 && i === kinds.length - 1 ? "col-span-2 lg:col-span-1" : ""}`}
           >
             <KindIcon type={k} size={38} />
             <span className="min-w-0 leading-tight">
               <span className="block text-[13.5px] font-semibold">{KIND_META[k].verb}</span>
-              <span className="mt-0.5 block text-[11.5px] text-muted-foreground">{KIND_META[k].hint}</span>
+              <span className="mt-0.5 block text-[11.5px] text-muted-foreground">{k === "leave" && !can.leave ? "Days off; no balance kept" : KIND_META[k].hint}</span>
             </span>
           </Link>
         ))}
@@ -88,13 +88,16 @@ export default async function MyRequests({ searchParams }: { searchParams: Searc
                         {ENTRY_LABEL[e.type]}
                         {code ? ` · ${code}` : ""}
                       </div>
-                      <div className="mt-0.5 text-xs text-muted-foreground">{requestDates(e)}</div>
+                      <div className="mt-0.5 text-xs text-muted-foreground">
+                        {requestDates(e)}
+                        {e.punchAt ? ` · at ${hhmm(e.punchAt)}` : ""}
+                      </div>
                     </div>
                     <RequestStatus status={e.status} waitingFor={waitingFor} />
                   </div>
-                  {e.note ? <div className="mt-1.5 text-xs text-muted-foreground">“{e.note}” · {ago(e.createdAt)}</div> : null}
+                  {e.note ? <div className="mt-1.5 text-xs break-words text-muted-foreground">“{e.note}” · {ago(e.createdAt)}</div> : null}
                   {e.status === "approved" || e.status === "rejected" ? (
-                    <div className={`mt-1 text-xs ${e.status === "rejected" ? "text-status-danger" : "text-status-success"}`}>
+                    <div className={`mt-1 text-xs break-words ${e.status === "rejected" ? "text-status-danger" : "text-status-success"}`}>
                       {e.status === "approved" ? "Approved" : "Rejected"} by {mgr ?? (hr ? `HR (${hr})` : "HR")}
                       {e.decisionNote && e.status === "rejected" ? `: ${e.decisionNote}` : ""}
                     </div>
@@ -102,7 +105,7 @@ export default async function MyRequests({ searchParams }: { searchParams: Searc
                   {e.status === "pending" ? (
                     <form action={cancelRequestAction} className="mt-1.5">
                       <input type="hidden" name="entryId" value={e.id} />
-                      <button className="link text-xs">Cancel this request</button>
+                      <button className="link hit text-xs">Cancel this request</button>
                     </form>
                   ) : null}
                 </div>
@@ -112,7 +115,7 @@ export default async function MyRequests({ searchParams }: { searchParams: Searc
         </ul>
       )}
       {can.leave ? (
-        <Link href="/m/leave" className="mt-4 flex items-center justify-between rounded-xl px-1 text-[13px] font-semibold text-primary">
+        <Link href="/m/leave" className="hit mt-4 flex items-center justify-between rounded-xl px-1 text-[13px] font-semibold text-primary hover:underline">
           See your leave balance
           <ChevronRight aria-hidden className="size-4" />
         </Link>

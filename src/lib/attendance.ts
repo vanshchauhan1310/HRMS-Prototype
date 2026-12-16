@@ -1,5 +1,5 @@
 // Builds the attendance sheet (employee × day) for some units and dates.
-// Open months are computed live from punches and entries; locked months come from their frozen copy.
+// Open and verified months are computed live from punches and entries; locked months come from their frozen copy.
 import { and, asc, eq, gte, inArray, isNull, lt, lte, or } from "drizzle-orm";
 import type { DbOrTx } from "@/db";
 import {
@@ -18,14 +18,26 @@ import {
   type Unit,
 } from "@/db/schema";
 import { loadFeatures } from "./features";
-import { computeDay, isDayEntryType, type DayEntryType, type DayResult, type OtRule } from "./rules";
+import { computeDay, isDayEntryType, labelPunches, lateEarly, type DayEntryType, type DayResult, type OtRule } from "./rules";
 import { readSettings } from "./tenant-settings";
-import { addDays, istDate, istStart, monthOf, weekday } from "./time";
+import type { PunchSource } from "./today";
+import { addDays, dateLabel, hhmm, isDate, istDate, istMinutes, istStart, monthOf, weekday } from "./time";
 
 export const DEFAULT_SHIFT_MINUTES = 510; // 09:00–17:30
+/** An employee with no shift is measured against 09:00–17:30 (P-008). */
+export const DEFAULT_SHIFT: ShiftWindow = { startMin: 540, endMin: 1050 };
+
+export interface ShiftWindow {
+  startMin: number;
+  endMin: number;
+}
 
 export interface DayCell extends DayResult {
   date: string;
+  /** Minutes late against the shift: null = not measured, 0 = on time */
+  lateMin: number | null;
+  /** Minutes left early against the shift: null = not measured, 0 = on time */
+  earlyMin: number | null;
   /** No status: a future day, or before the employee joined */
   blank: boolean;
   entryId: string | null;
@@ -43,6 +55,10 @@ export interface Sheet {
   otCategoryIds: Set<string>;
   /** employeeId → shift length in minutes */
   shiftMinutes: Map<string, number>;
+  /** employeeId → shift window (IST minutes) used for late and early */
+  shiftWindow: Map<string, ShiftWindow>;
+  /** The tenant's grace for late and early, in minutes */
+  graceMin: number;
 }
 
 export function shiftLength(startMin: number, endMin: number): number {
@@ -56,7 +72,7 @@ export function datesBetween(from: string, to: string): string[] {
   return out;
 }
 
-const BLANK: Omit<DayCell, "date"> = {
+export const BLANK: Omit<DayCell, "date"> = {
   status: "absent",
   inAt: null,
   outAt: null,
@@ -67,6 +83,10 @@ const BLANK: Omit<DayCell, "date"> = {
   offDayWork: false,
   leaveCode: null,
   regularised: false,
+  pairs: [],
+  openIn: null,
+  lateMin: null,
+  earlyMin: null,
   blank: true,
   entryId: null,
   locked: false,
@@ -78,7 +98,16 @@ export async function loadSheet(
 ): Promise<Sheet> {
   const { tenantId, unitIds, from, to, today } = opts;
   const dates = datesBetween(from, to);
-  const empty: Sheet = { employees: [], units: new Map(), dates, cells: new Map(), otCategoryIds: new Set(), shiftMinutes: new Map() };
+  const empty: Sheet = {
+    employees: [],
+    units: new Map(),
+    dates,
+    cells: new Map(),
+    otCategoryIds: new Set(),
+    shiftMinutes: new Map(),
+    shiftWindow: new Map(),
+    graceMin: 0,
+  };
   if (unitIds.length === 0 || dates.length === 0) return empty;
 
   const empWhere = [eq(employees.tenantId, tenantId), inArray(employees.unitId, unitIds), eq(employees.active, true)];
@@ -96,7 +125,7 @@ export async function loadSheet(
   const shiftRows = shiftIds.length
     ? await db.select().from(shifts).where(and(eq(shifts.tenantId, tenantId), inArray(shifts.id, shiftIds)))
     : [];
-  const shiftMin = new Map(shiftRows.map((s) => [s.id, shiftLength(s.startMin, s.endMin)]));
+  const shiftById = new Map(shiftRows.map((s) => [s.id, s]));
 
   const holidayRows = await db
     .select()
@@ -194,9 +223,15 @@ export async function loadSheet(
 
   const cells = new Map<string, Map<string, DayCell>>();
   const shiftMinutes = new Map<string, number>();
+  const shiftWindow = new Map<string, ShiftWindow>();
+  const graceMin = settings.graceMin;
+  const nowMin = istMinutes(new Date());
   for (const emp of emps) {
-    const shiftLen = (emp.shiftId && shiftMin.get(emp.shiftId)) || DEFAULT_SHIFT_MINUTES;
+    const shift = emp.shiftId ? shiftById.get(emp.shiftId) : undefined;
+    const window: ShiftWindow = shift ? { startMin: shift.startMin, endMin: shift.endMin } : { ...DEFAULT_SHIFT };
+    const shiftLen = (shift && shiftLength(shift.startMin, shift.endMin)) || DEFAULT_SHIFT_MINUTES;
     shiftMinutes.set(emp.id, shiftLen);
+    shiftWindow.set(emp.id, window);
     const unit = unitMap.get(emp.unitId);
     const row = new Map<string, DayCell>();
     for (const date of dates) {
@@ -222,6 +257,11 @@ export async function loadSheet(
                 offDayWork: s.status === "present" && !!s.offReason,
                 leaveCode: s.leaveCode,
                 regularised: s.regularised,
+                // Rebuilt from the frozen row: one pair, open when the out-punch was missing.
+                pairs: s.inAt ? [{ inAt: s.inAt, outAt: s.outAt }] : [],
+                openIn: s.inAt && !s.outAt && s.missingPunch ? s.inAt : null,
+                lateMin: s.lateMin ?? null,
+                earlyMin: s.earlyMin ?? null,
                 blank: false,
                 entryId: null,
                 locked: true,
@@ -233,6 +273,7 @@ export async function loadSheet(
       const holiday = holidaySet.has(`*|${date}`) || holidaySet.has(`${emp.unitId}|${date}`);
       const weeklyOff = unit ? weekday(date) === unit.weeklyOff : false;
       const entry = entryMap.get(key) ?? null;
+      const isToday = date === today;
       const result = computeDay({
         punches: punchMap.get(key) ?? [],
         entry: entry ? { type: entry.type, leaveCode: entry.leaveCode } : null,
@@ -240,13 +281,14 @@ export async function loadSheet(
         off: holiday ? "holiday" : weeklyOff ? "weekly" : null,
         shiftMinutes: shiftLen,
         ot: otCats.has(emp.categoryId) ? otRule : null,
-        isToday: date === today,
+        isToday,
       });
-      row.set(date, { ...result, date, blank: false, entryId: entry?.id ?? null, locked: false });
+      const marks = lateEarly({ day: result, shift: window, graceMin, isToday, nowMin });
+      row.set(date, { ...result, ...marks, date, blank: false, entryId: entry?.id ?? null, locked: false });
     }
     cells.set(emp.id, row);
   }
-  return { employees: emps, units: unitMap, dates, cells, otCategoryIds: otCats, shiftMinutes };
+  return { employees: emps, units: unitMap, dates, cells, otCategoryIds: otCats, shiftMinutes, shiftWindow, graceMin };
 }
 
 /** Per-employee totals for a range */
@@ -262,18 +304,157 @@ export interface Totals {
   regularised: number;
   otMin: number;
   workedMin: number;
+  /** Days with lateMin > 0 (null counts as neither) */
+  late: number;
+  /** Days with earlyMin > 0 */
+  early: number;
 }
 
 export function totalsOf(row: Map<string, DayCell> | undefined): Totals {
-  const t: Totals = { present: 0, absent: 0, leave: 0, comp_off: 0, on_duty: 0, off: 0, missing: 0, regularised: 0, otMin: 0, workedMin: 0 };
+  const t: Totals = { present: 0, absent: 0, leave: 0, comp_off: 0, on_duty: 0, off: 0, missing: 0, regularised: 0, otMin: 0, workedMin: 0, late: 0, early: 0 };
   if (!row) return t;
   for (const c of row.values()) {
     if (c.blank) continue;
     t[c.status] += 1;
     if (c.missingPunch) t.missing += 1;
     if (c.regularised) t.regularised += 1;
+    if ((c.lateMin ?? 0) > 0) t.late += 1;
+    if ((c.earlyMin ?? 0) > 0) t.early += 1;
     t.otMin += c.otMin;
     t.workedMin += c.workedMin;
   }
   return t;
+}
+
+/**
+ * A date range from raw query values: `to` defaults to (and is capped at) today, `from` to the first of `to`'s month;
+ * a `from` after `to` becomes `to`; a range over `maxDays` days keeps its last `maxDays` days.
+ */
+export function rangeFor(fromRaw: unknown, toRaw: unknown, today: string, maxDays = 62): { from: string; to: string; note: string | null } {
+  const to = isDate(toRaw) && toRaw <= today ? toRaw : today;
+  let from = isDate(fromRaw) ? fromRaw : `${monthOf(to)}-01`;
+  if (from > to) from = to;
+  const earliest = addDays(to, -(maxDays - 1));
+  if (from < earliest) return { from: earliest, to, note: `Shown the last ${maxDays} days up to ${dateLabel(to)}.` };
+  return { from, to, note: null };
+}
+
+export interface PunchTime {
+  time: string;
+  /** In/Out by order among the counted punches (as `pairPunches`); null for a double read that isn't counted */
+  label: "In" | "Out" | null;
+  /** where the punch came from, when the caller passed it (REQ-020 #6) */
+  source?: PunchSource;
+}
+
+/** Punch times grouped by IST day, in time order, each labelled In/Out (double reads null), with the source when given. */
+export function punchTimesByDay(punchList: (Date | { at: Date; source: PunchSource })[]): Map<string, PunchTime[]> {
+  const items = punchList.map((p) => (p instanceof Date ? { at: p, source: undefined } : p));
+  const byDay = new Map<string, { at: Date; source?: PunchSource }[]>();
+  for (const p of items.sort((a, b) => a.at.getTime() - b.at.getTime())) {
+    const d = istDate(p.at);
+    const list = byDay.get(d);
+    if (list) list.push(p);
+    else byDay.set(d, [p]);
+  }
+  const out = new Map<string, PunchTime[]>();
+  for (const [d, list] of byDay) {
+    const labels = labelPunches(list.map((p) => p.at));
+    out.set(
+      d,
+      list.map((p, i) => (p.source ? { time: hhmm(p.at), label: labels[i], source: p.source } : { time: hhmm(p.at), label: labels[i] })),
+    );
+  }
+  return out;
+}
+
+/** A day the employee applied for: leave, comp-off or on-duty, waiting or approved (REQ-026). */
+export interface AppliedDay {
+  type: "leave" | "comp_off" | "on_duty";
+  /** Leave type code (PL, CL …), "CO" or "OD" */
+  code: string;
+  status: "pending" | "approved";
+}
+
+export interface AppliedRow {
+  type: string;
+  status: string;
+  fromDate: string;
+  toDate: string;
+  leaveCode: string | null;
+}
+
+/** Spread applied entries over their days, clipped to from..to. Approved beats waiting; otherwise the later row wins (rows oldest first). */
+export function spreadApplied(rows: AppliedRow[], from: string, to: string): Map<string, AppliedDay> {
+  const out = new Map<string, AppliedDay>();
+  for (const r of rows) {
+    if (r.type !== "leave" && r.type !== "comp_off" && r.type !== "on_duty") continue;
+    if (r.status !== "pending" && r.status !== "approved") continue;
+    const day: AppliedDay = { type: r.type, status: r.status, code: r.type === "comp_off" ? "CO" : r.type === "on_duty" ? "OD" : (r.leaveCode ?? "LV").toUpperCase() };
+    const start = r.fromDate < from ? from : r.fromDate;
+    const end = r.toDate > to ? to : r.toDate;
+    for (let d = start; d <= end; d = addDays(d, 1)) {
+      const had = out.get(d);
+      if (had?.status === "approved" && day.status === "pending") continue;
+      out.set(d, day);
+    }
+  }
+  return out;
+}
+
+/** One employee's applied leave / comp-off / on-duty days in a range, for the phone calendar. */
+export async function appliedDays(db: DbOrTx, tenantId: string, employeeId: string, from: string, to: string): Promise<Map<string, AppliedDay>> {
+  const rows = await db
+    .select({ type: entries.type, status: entries.status, fromDate: entries.fromDate, toDate: entries.toDate, leaveCode: leaveTypes.code })
+    .from(entries)
+    .leftJoin(leaveTypes, eq(leaveTypes.id, entries.leaveTypeId))
+    .where(
+      and(
+        eq(entries.tenantId, tenantId),
+        eq(entries.employeeId, employeeId),
+        inArray(entries.type, ["leave", "comp_off", "on_duty"]),
+        inArray(entries.status, ["pending", "approved"]),
+        lte(entries.fromDate, to),
+        gte(entries.toDate, from),
+      ),
+    )
+    .orderBy(asc(entries.createdAt));
+  return spreadApplied(rows, from, to);
+}
+
+/** One punch on the phone calendar's day timeline (REQ-031). */
+export interface TimelineStep {
+  time: string;
+  label: "In" | "Out" | null;
+  source: PunchSource;
+  /** Minutes since the previous counted punch: worked (In → Out) or a break (Out → In) */
+  gapMin?: number;
+  gapKind?: "worked" | "break";
+}
+
+/** A day's punches in order, with the worked stretches and breaks between them. Double reads are kept but not counted. */
+export function dayTimeline(punchList: { at: Date; source: PunchSource }[]): TimelineStep[] {
+  const sorted = [...punchList].sort((a, b) => a.at.getTime() - b.at.getTime());
+  const labels = labelPunches(sorted.map((p) => p.at));
+  let prev: { at: Date; label: "In" | "Out" } | null = null;
+  return sorted.map((p, i) => {
+    const label = labels[i];
+    const step: TimelineStep = { time: hhmm(p.at), label, source: p.source };
+    if (!label) return step;
+    if (prev && prev.label !== label) {
+      step.gapMin = Math.round((p.at.getTime() - prev.at.getTime()) / 60_000);
+      step.gapKind = label === "Out" ? "worked" : "break";
+    }
+    prev = { at: p.at, label };
+    return step;
+  });
+}
+
+/** One employee's punches on one day, for the timeline (REQ-031 #4). */
+export async function punchesOnDay(db: DbOrTx, tenantId: string, employeeId: string, date: string): Promise<{ at: Date; source: PunchSource }[]> {
+  return db
+    .select({ at: punches.at, source: punches.source })
+    .from(punches)
+    .where(and(eq(punches.tenantId, tenantId), eq(punches.employeeId, employeeId), isNull(punches.voidedAt), gte(punches.at, istStart(date)), lt(punches.at, istStart(addDays(date, 1)))))
+    .orderBy(asc(punches.at));
 }

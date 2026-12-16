@@ -5,11 +5,11 @@ import { db } from "@/db";
 import { parseEmployeeSheet } from "@/lib/excel";
 import { backPath, runAndRedirect, withMessage } from "@/lib/flash";
 import { lockMonth, reopenMonth, verifyMonth } from "@/lib/months";
-import { addEntry, addManualPunch, deleteEntry, voidPunch } from "@/lib/ops-attendance";
-import { decideRequest } from "@/lib/requests";
+import { addEntry, addManualPunch, applyLeaveFor, deleteEntry, voidPunch } from "@/lib/ops-attendance";
+import { decideRequest, requestDates } from "@/lib/requests";
 import { ENTRY_LABEL } from "@/lib/rules";
-import { importEmployees, saveEmployee, setEmployeePassword } from "@/lib/ops-employees";
-import { addHoliday, deleteHoliday, saveShift, saveUnit, saveUser, setUserPassword } from "@/lib/ops-settings";
+import { importEmployees, saveEmployee } from "@/lib/ops-employees";
+import { addHoliday, deleteHoliday, saveShift, saveUnit, saveUser } from "@/lib/ops-settings";
 import { assertAdmin, assertUnit, UserError } from "@/lib/scope";
 import { requireHr } from "@/lib/session";
 import { isDate, isMonth, parseHhmm } from "@/lib/time";
@@ -59,6 +59,22 @@ export async function decideRequestAction(fd: FormData) {
   await runAndRedirect(backPath(fd.get("back"), "/requests"), approve ? "Approved." : "Rejected.", async () => {
     const e = await decideRequest(db, { kind: "hr", ctx }, { entryId: str(fd, "entryId"), approve, note: str(fd, "note") });
     return `${ENTRY_LABEL[e.type]} ${approve ? "approved" : "rejected"}.`;
+  });
+}
+
+/** HR applies leave for an employee in its units (REQ-011): approved at once. From the employee page or the inbox. */
+export async function applyLeaveAction(fd: FormData) {
+  const ctx = await requireHr();
+  await runAndRedirect(backPath(fd.get("back"), "/requests"), "Leave added.", async () => {
+    const from = str(fd, "from");
+    const r = await applyLeaveFor(db, ctx, {
+      employeeId: str(fd, "employeeId"),
+      leaveTypeId: optId(fd, "leaveTypeId"),
+      from,
+      to: str(fd, "to") || from,
+      note: str(fd, "note"),
+    });
+    return `Leave added for ${r.name}: ${requestDates({ fromDate: r.from, toDate: r.to })}, ${r.days} day${r.days === 1 ? "" : "s"}.`;
   });
 }
 
@@ -137,12 +153,6 @@ export async function saveEmployeeAction(fd: FormData) {
   redirect(withMessage(`/employees/${savedId}`, "ok", id ? "Saved." : "Employee added."));
 }
 
-export async function setEmployeePasswordAction(fd: FormData) {
-  const ctx = await requireHr();
-  const id = str(fd, "id");
-  await runAndRedirect(`/employees/${id}`, "Phone password set. Give it to the employee.", () => setEmployeePassword(db, ctx, id, String(fd.get("password") ?? "")));
-}
-
 export async function importEmployeesAction(fd: FormData) {
   const ctx = await requireHr();
   await runAndRedirect("/employees/import", "Imported.", async () => {
@@ -159,8 +169,9 @@ export async function importEmployeesAction(fd: FormData) {
 
 export async function saveUnitAction(fd: FormData) {
   const ctx = await requireHr();
-  await runAndRedirect("/settings", "Unit saved.", () =>
-    saveUnit(db, ctx, optId(fd, "id"), {
+  // saveUnit returns the unit id; drop it so runAndRedirect shows "Unit saved.", not the id.
+  await runAndRedirect("/settings", "Unit saved.", async () => {
+    await saveUnit(db, ctx, optId(fd, "id"), {
       code: str(fd, "code"),
       name: str(fd, "name"),
       location: str(fd, "location"),
@@ -169,8 +180,8 @@ export async function saveUnitAction(fd: FormData) {
       lng: num(fd, "lng"),
       radiusM: num(fd, "radiusM") ?? 200,
       weeklyOff: num(fd, "weeklyOff") ?? 0,
-    }),
-  );
+    });
+  });
 }
 
 export async function saveShiftAction(fd: FormData) {
@@ -190,18 +201,16 @@ export async function deleteHolidayAction(fd: FormData) {
 
 export async function saveUserAction(fd: FormData) {
   const ctx = await requireHr();
-  await runAndRedirect("/settings/users", "User saved.", () =>
-    saveUser(db, ctx, optId(fd, "id"), {
+  // saveUser returns the user id; drop it so runAndRedirect shows "User saved.", not the id.
+  await runAndRedirect("/settings/users", "User saved.", async () => {
+    await saveUser(db, ctx, optId(fd, "id"), {
       email: str(fd, "email"),
+      mobile: str(fd, "mobile"),
       name: str(fd, "name"),
       role: str(fd, "role"),
       unitId: optId(fd, "unitId"),
       active: fd.get("active") === "on",
-    }),
-  );
-}
-
-export async function setUserPasswordAction(fd: FormData) {
-  const ctx = await requireHr();
-  await runAndRedirect("/settings/users", "Password set.", () => setUserPassword(db, ctx, str(fd, "id"), String(fd.get("password") ?? "")));
+      employeeCode: str(fd, "employeeCode"),
+    });
+  });
 }

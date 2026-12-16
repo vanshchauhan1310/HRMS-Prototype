@@ -131,14 +131,11 @@ export default async function TenantPage({ params, searchParams }: { params: Pro
             </ul>
             <form action={upsertTenantAdminAction} className="space-y-3 border-t border-border pt-4">
               <input type="hidden" name="tenantId" value={t.id} />
-              <Field label="Email (existing = reset password)">
+              <Field label="Email">
                 <input name="email" type="email" required className="input" />
               </Field>
               <Field label="Name (for a new one)">
                 <input name="name" className="input" />
-              </Field>
-              <Field label="Password">
-                <input name="password" type="text" autoComplete="off" required minLength={6} className="input" />
               </Field>
               <button className="btn">Save HR Admin</button>
             </form>

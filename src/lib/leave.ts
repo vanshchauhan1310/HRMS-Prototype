@@ -12,6 +12,7 @@
 import { and, eq, gte, inArray, isNull, lte, or } from "drizzle-orm";
 import type { DbOrTx } from "@/db";
 import { categories, entries, holidays, leaveOpenings, leaveTypes, tenants, units, type Category, type Employee, type LeaveType } from "@/db/schema";
+import type { Features } from "./features";
 import { UserError } from "./scope";
 import { readSettings } from "./tenant-settings";
 import { addDays, istDate, weekday } from "./time";
@@ -134,6 +135,18 @@ function openingOf(type: Breakdown["type"], year: number, f: LeaveFacts): number
 export function typesFor(types: LeaveType[], category: Pick<Category, "id" | "leave">): LeaveType[] {
   if (!category.leave) return [];
   return types.filter((t) => t.active && (t.categoryIds.length === 0 || t.categoryIds.includes(category.id)));
+}
+
+export type LeaveChoice = { kind: "typed"; types: LeaveType[] } | { kind: "plain" };
+
+/**
+ * How an employee asks for leave (REQ-009): with a type and the balance check where the `leave` switch is on and
+ * types apply to their category, else plain leave with no type and no balance kept.
+ */
+export function leaveChoice(f: Pick<Features, "leave">, category: Pick<Category, "id" | "leave"> | undefined, types: LeaveType[]): LeaveChoice {
+  if (!f.leave || !category) return { kind: "plain" };
+  const applies = typesFor(types, category);
+  return applies.length ? { kind: "typed", types: applies } : { kind: "plain" };
 }
 
 // ── Loading ─────────────────────────────────────────────────────────

@@ -88,7 +88,7 @@ export const STATUS_TONE: Record<DayStatus, string> = {
   absent: "bg-status-danger-soft text-status-danger",
   leave: "bg-status-info-soft text-status-info",
   comp_off: "bg-status-progress-soft text-status-progress",
-  on_duty: "bg-teal-soft text-teal",
+  on_duty: "bg-orange-soft text-orange",
   off: "bg-status-neutral-soft text-status-neutral",
 };
 
@@ -97,7 +97,7 @@ const DOT: Record<DayStatus, string> = {
   absent: "bg-status-danger",
   leave: "bg-status-info",
   comp_off: "bg-status-progress",
-  on_duty: "bg-teal",
+  on_duty: "bg-orange",
   off: "bg-status-neutral/60",
 };
 
@@ -139,7 +139,7 @@ export function StatusPill({
   );
 }
 
-export type Tone = "primary" | "success" | "danger" | "info" | "progress" | "teal" | "warning" | "neutral";
+export type Tone = "primary" | "success" | "danger" | "info" | "progress" | "teal" | "orange" | "warning" | "neutral";
 
 export const TONE: Record<Tone, { text: string; soft: string; solid: string }> = {
   primary: { text: "text-primary", soft: "bg-primary-soft text-primary", solid: "bg-primary" },
@@ -148,6 +148,7 @@ export const TONE: Record<Tone, { text: string; soft: string; solid: string }> =
   info: { text: "text-status-info", soft: "bg-status-info-soft text-status-info", solid: "bg-status-info" },
   progress: { text: "text-status-progress", soft: "bg-status-progress-soft text-status-progress", solid: "bg-status-progress" },
   teal: { text: "text-teal", soft: "bg-teal-soft text-teal", solid: "bg-teal" },
+  orange: { text: "text-orange", soft: "bg-orange-soft text-orange", solid: "bg-orange" },
   warning: { text: "text-status-warning", soft: "bg-status-warning-soft text-status-warning", solid: "bg-status-warning" },
   neutral: { text: "text-foreground", soft: "bg-muted text-muted-foreground", solid: "bg-status-neutral" },
 };

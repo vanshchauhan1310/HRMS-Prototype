@@ -11,7 +11,7 @@ import { loadSheet } from "@/lib/attendance";
 import { loadCompOff } from "@/lib/compoff";
 import { readParams, type SearchParams } from "@/lib/params";
 import { directReports } from "@/lib/people";
-import { pendingForManager, requestDates } from "@/lib/requests";
+import { pendingForManager, punchesLine, punchFixFacts, requestDates } from "@/lib/requests";
 import { requireEmployee } from "@/lib/session";
 import { ago, duration, hhmm } from "@/lib/time";
 
@@ -34,6 +34,11 @@ export default async function MyTeam({ searchParams }: { searchParams: SearchPar
     const c = s.cells.get(w.employee.id)?.get(w.entry.fromDate);
     if (c) facts.set(w.entry.id, { inAt: c.inAt, outAt: c.outAt, workedMin: c.workedMin, shift: s.shiftMinutes.get(w.employee.id) ?? 510 });
   }
+  const fixFacts = await punchFixFacts(
+    db,
+    tenant.id,
+    waiting.filter((w) => w.entry.type === "punch_fix").map((w) => ({ id: w.entry.id, employeeId: w.employee.id, fromDate: w.entry.fromDate, punchAt: w.entry.punchAt })),
+  );
   const coIds = new Set(waiting.filter((w) => w.entry.type === "comp_off").map((w) => w.employee.id));
   const compOff = await loadCompOff(db, tenant.id, team.filter((t) => coIds.has(t.id)), ctx.features);
   const decided = await db
@@ -63,12 +68,13 @@ export default async function MyTeam({ searchParams }: { searchParams: SearchPar
           All caught up. New requests from your team show here.
         </div>
       ) : (
-        <ul className="space-y-3">
+        <ul className="space-y-3 lg:grid lg:grid-cols-2 lg:items-start lg:gap-3 lg:space-y-0">
           {waiting.map((w) => {
             const f = facts.get(w.entry.id);
             const co = w.entry.type === "comp_off" ? compOff.get(w.employee.id) : undefined;
+            const fix = fixFacts.get(w.entry.id);
             return (
-              <li key={w.entry.id} className="card rise relative p-4">
+              <li key={w.entry.id} className="card rise relative min-w-0 p-4 has-[details[open]]:z-20">
                 <div className="flex items-start gap-3">
                   <Avatar name={w.employee.name} size={40} />
                   <div className="min-w-0 flex-1">
@@ -92,10 +98,19 @@ export default async function MyTeam({ searchParams }: { searchParams: SearchPar
                           {w.entry.type === "regularise" && f.outAt ? ` · ${duration(f.workedMin)} of ${duration(f.shift)}` : ""}
                         </span>
                       ) : null}
+                      {fix ? (
+                        <span className="num text-xs">
+                          <span className="font-semibold text-status-warning">
+                            add {fix.add} at {fix.time}
+                          </span>{" "}
+                          <span className="text-muted-foreground">· now: {punchesLine(fix.now)}</span>
+                        </span>
+                      ) : null}
                       {co ? <span className="num text-xs text-status-progress">Balance {co.balance}</span> : null}
                     </div>
                     <div className="mt-1.5 flex items-start gap-1.5 text-[13px] text-muted-foreground">
-                      <MessageSquareText aria-hidden className="mt-0.5 size-3.5 shrink-0" />“{w.entry.note}”
+                      <MessageSquareText aria-hidden className="mt-0.5 size-3.5 shrink-0" />
+                      <span className="min-w-0 break-words">“{w.entry.note}”</span>
                     </div>
                   </div>
                 </div>
@@ -122,7 +137,7 @@ export default async function MyTeam({ searchParams }: { searchParams: SearchPar
               </div>
               {c && !c.blank ? <StatusPill status={c.status} offReason={c.offReason} leaveCode={c.leaveCode} regularised={c.regularised} /> : null}
               {t.mobile ? (
-                <a href={`tel:${t.mobile}`} aria-label={`Call ${t.name}`} className="grid size-9 place-items-center rounded-full bg-muted text-foreground/70 transition active:scale-95">
+                <a href={`tel:${t.mobile}`} aria-label={`Call ${t.name}`} className="hit grid size-9 shrink-0 place-items-center rounded-full bg-muted text-foreground/70 transition hover:bg-accent hover:text-foreground active:scale-95">
                   <Phone aria-hidden className="size-4" />
                 </a>
               ) : null}

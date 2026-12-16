@@ -1,5 +1,5 @@
 import type { DbOrTx } from "@/db";
-import { auditLog } from "@/db/schema";
+import { auditLog, platformAudit as platformAuditTable } from "@/db/schema";
 
 export interface Actor {
   kind: "user" | "employee" | "platform" | "device" | "system";
@@ -36,4 +36,13 @@ export async function audit(
     details: e.details ?? {},
     reason: e.reason ?? null,
   });
+}
+
+/** What platform staff do outside any tenant (REQ-004: console sign-ins) goes to platform_audit, which has no tenant. */
+export async function platformAudit(
+  db: DbOrTx,
+  actor: Pick<Actor, "id" | "name">,
+  e: { action: string; details?: Record<string, unknown> },
+): Promise<void> {
+  await db.insert(platformAuditTable).values({ actorId: actor.id, actorName: actor.name, action: e.action, details: e.details ?? {} });
 }

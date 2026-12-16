@@ -5,7 +5,7 @@ import type { Sheet } from "./attendance";
 import { totalsOf } from "./attendance";
 import { employeeInput, firstError, type EmployeeInput } from "./ops-employees";
 import { statusCode } from "./rules";
-import { hoursDecimal, isDate } from "./time";
+import { hhmm, hMm, hoursDecimal, isDate } from "./time";
 
 export const IMPORT_HEADERS = ["Employee ID", "Name", "Department", "Designation", "Unit", "Mobile", "Category", "Joining date", "Phone check-in"] as const;
 /** Optional column (managers switch): older files without it still import, and leave managers as they are. */
@@ -174,6 +174,28 @@ export async function registerWorkbook(sheet: Sheet, unit: Unit, monthText: stri
   ws.getColumn(3).width = 12;
   for (let i = 0; i < sheet.dates.length; i++) ws.getColumn(4 + i).width = 4.5;
   ws.views = [{ state: "frozen", xSplit: 2, ySplit: 4 }];
+
+  // In-Out: one row per employee per day (blank days skipped), from the same sheet.
+  const io = wb.addWorksheet("In-Out");
+  io.addRow(["Employee ID", "Name", "Date", "Status", "In", "Out", "Worked", "Late (min)", "Early (min)"]);
+  headerStyle(io.getRow(1));
+  const time = (d: Date | null) => (d ? hhmm(d) : "");
+  const pos = (n: number | null) => (n !== null && n > 0 ? n : null);
+  for (const e of sheet.employees) {
+    const row = sheet.cells.get(e.id);
+    for (const d of sheet.dates) {
+      const c = row?.get(d);
+      if (!c || c.blank) continue;
+      io.addRow([e.code, e.name, d, c.missingPunch ? "P!" : statusCode(c), time(c.inAt), time(c.outAt), hMm(c.workedMin), pos(c.lateMin), pos(c.earlyMin)]);
+    }
+  }
+  io.getColumn(1).width = 12;
+  io.getColumn(2).width = 24;
+  io.getColumn(3).width = 12;
+  for (const n of [4, 5, 6, 7]) io.getColumn(n).width = 8;
+  io.getColumn(8).width = 10;
+  io.getColumn(9).width = 11;
+  io.views = [{ state: "frozen", ySplit: 1 }];
   return toBuffer(wb);
 }
 

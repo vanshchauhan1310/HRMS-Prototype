@@ -1,8 +1,10 @@
 "use client";
 
-import { useEffect, useState, useTransition } from "react";
-import { Fingerprint, Loader2 } from "lucide-react";
-import { phonePunchAction } from "@/app/actions/phone";
+import { useEffect, useRef, useState, useTransition } from "react";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { ChevronLeft, Fingerprint, Loader2 } from "lucide-react";
+import { backSteps, NAV_CAP, NAV_KEY, parentOf } from "@/lib/back";
+import type { PhonePunchResult } from "@/lib/phone";
 
 /** A select that submits its form when changed (filters). */
 export function AutoSelect(props: React.SelectHTMLAttributes<HTMLSelectElement>) {
@@ -14,16 +16,29 @@ export function AutoInput(props: React.InputHTMLAttributes<HTMLInputElement>) {
   return <input {...props} onChange={(e) => e.currentTarget.value && e.currentTarget.form?.requestSubmit()} />;
 }
 
-/** The big check-in / check-out button on the phone. */
-export function CheckInButton({ label }: { label: string }) {
+type Pos = { lat: number; lng: number; accuracy: number };
+
+/** What the check-in button says when the location fails. */
+const WORDING = {
+  phone: {
+    none: "This phone can't share its location.",
+    blocked: "Location is blocked. Allow location for this site in your browser or phone settings, then try again.",
+    failed: "Couldn't get your location. Step outside or try again.",
+  },
+} as const;
+
+/** The big check-in / check-out button on the phone (phonePunchAction). */
+export function CheckInButton({ label, action }: { label: string; action: (pos: Pos) => Promise<PhonePunchResult> }) {
+  const words = WORDING.phone;
   const [pending, start] = useTransition();
   const [result, setResult] = useState<{ ok: boolean; message: string } | null>(null);
   const [locating, setLocating] = useState(false);
+  const router = useRouter();
 
   function punch() {
     setResult(null);
     if (!("geolocation" in navigator)) {
-      setResult({ ok: false, message: "This phone can't share its location." });
+      setResult({ ok: false, message: words.none });
       return;
     }
     setLocating(true);
@@ -31,19 +46,22 @@ export function CheckInButton({ label }: { label: string }) {
       (pos) => {
         setLocating(false);
         start(async () => {
-          const r = await phonePunchAction({ lat: pos.coords.latitude, lng: pos.coords.longitude, accuracy: pos.coords.accuracy });
+          const r = await action({ lat: pos.coords.latitude, lng: pos.coords.longitude, accuracy: pos.coords.accuracy });
           setResult(r);
-          if (r.ok) setTimeout(() => window.location.reload(), 1200);
+          // REQ-033: refresh the page's data in place, at once. A full reload after a wait made the screen blank
+          // and replay every card's entry animation, which showed as a frame lag on each check-in and check-out.
+          if (r.ok) router.refresh();
         });
       },
       (err) => {
         setLocating(false);
         setResult({
           ok: false,
-          message: err.code === err.PERMISSION_DENIED ? "Location is blocked. Allow location for this app in the phone settings, then try again." : "Couldn't get your location. Step outside or try again.",
+          message: err.code === err.PERMISSION_DENIED ? words.blocked : words.failed,
         });
       },
-      { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 },
+      // A fix up to 10 s old is reused (REQ-033), so a second tap or a quick check-out doesn't wait for GPS again.
+      { enableHighAccuracy: true, timeout: 15000, maximumAge: 10_000 },
     );
   }
 
@@ -93,16 +111,20 @@ function hm(min: number): string {
  * `now` is the server's time, so the first render matches the server; it ticks after that.
  */
 export function WorkTimer({
-  inAt,
-  outAt,
+  closedMin,
+  openSince,
   shiftMinutes,
   shiftLabel,
   now,
   note,
   regulariseHref,
+  showOf = false,
+  overtimeMin = null,
 }: {
-  inAt: string | null;
-  outAt: string | null;
+  /** Minutes inside today's closed check-in/check-out pairs */
+  closedMin: number;
+  /** ISO time of today's open check-in (odd punch count), else null */
+  openSince: string | null;
   shiftMinutes: number;
   shiftLabel: string;
   now: number;
@@ -110,9 +132,13 @@ export function WorkTimer({
   note?: string | null;
   /** Shown when the day ended short of the shift */
   regulariseHref?: string | null;
+  /** The "<worked> of <shift>" line (REQ-018) */
+  showOf?: boolean;
+  /** Today's OT when the employee earns it (REQ-018): "Overtime today …" instead of "Shift done · … extra" */
+  overtimeMin?: number | null;
 }) {
   const [t, setT] = useState(now);
-  const running = !!inAt && !outAt && !note;
+  const running = !!openSince && !note;
   useEffect(() => {
     if (!running) return;
     setT(Date.now());
@@ -120,9 +146,9 @@ export function WorkTimer({
     return () => clearInterval(id);
   }, [running]);
 
-  const start = inAt ? Date.parse(inAt) : null;
-  const end = outAt ? Date.parse(outAt) : t;
-  const workedMs = start ? Math.max(0, end - start) : 0;
+  const start = closedMin > 0 || !!openSince;
+  const openMs = running && openSince ? Math.max(0, t - Date.parse(openSince)) : 0;
+  const workedMs = closedMin * 60000 + openMs;
   const workedMin = workedMs / 60000;
   const share = Math.min(1, workedMin / Math.max(1, shiftMinutes));
   const left = shiftMinutes - workedMin;
@@ -141,6 +167,7 @@ export function WorkTimer({
     headline = "Worked today";
     sub = left > 0 ? `${hm(left)} short of your shift` : `Shift done${left < 0 ? ` · ${hm(-left)} extra` : ""}`;
   }
+  if (!note && overtimeMin && overtimeMin > 0) sub = `Overtime today ${hm(overtimeMin)}`;
 
   return (
     <div className="mt-5 flex items-center gap-4 rounded-2xl bg-white/10 p-3.5 ring-1 ring-white/15 backdrop-blur">
@@ -177,13 +204,92 @@ export function WorkTimer({
             {clock(workedMs)}
           </div>
         ) : null}
-        <div className="mt-1.5 text-[12.5px] text-white/80">{sub}</div>
+        {showOf && !note ? (
+          <div className="num mt-1 text-[13px] font-semibold text-white/90">
+            {hm(workedMin)} of {hm(shiftMinutes)}
+          </div>
+        ) : null}
+        <div className="mt-1 text-[12.5px] text-white/80">{sub}</div>
         {regulariseHref && start && !running && !note && left > 0 ? (
-          <a href={regulariseHref} className="mt-1.5 inline-flex items-center gap-1 rounded-full bg-white/15 px-2.5 py-1 text-[11.5px] font-semibold ring-1 ring-white/25">
+          <a href={regulariseHref} className="hit mt-1.5 inline-flex items-center gap-1 rounded-full bg-white/15 px-2.5 py-1 text-[11.5px] font-semibold ring-1 ring-white/25">
             Left early? Regularise
           </a>
         ) : null}
       </div>
+    </div>
+  );
+}
+
+// REQ-017: Back. NavTracker keeps the tab's visited in-app URLs (oldest first, current last) in sessionStorage;
+// BackButton goes back through real history to the last other screen of the same area, else to the page's parent.
+
+function readNav(): string[] {
+  try {
+    const v = JSON.parse(sessionStorage.getItem(NAV_KEY) ?? "[]");
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeNav(list: string[]) {
+  try {
+    sessionStorage.setItem(NAV_KEY, JSON.stringify(list.slice(-NAV_CAP)));
+  } catch {
+    /* no storage: Back falls back to the parent */
+  }
+}
+
+/** Mounted once per area layout: records each URL the tab shows, and trims the list on browser back/forward. */
+export function NavTracker() {
+  const pathname = usePathname();
+  const search = useSearchParams().toString();
+  const popped = useRef(false);
+  useEffect(() => {
+    const onPop = () => {
+      popped.current = true;
+    };
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, []);
+  useEffect(() => {
+    const url = pathname + (search ? `?${search}` : "");
+    const list = readNav();
+    if (popped.current) {
+      popped.current = false;
+      const at = list.lastIndexOf(url);
+      if (at >= 0) {
+        writeNav(list.slice(0, at + 1));
+        return;
+      }
+    }
+    if (list[list.length - 1] !== url) writeNav([...list, url]);
+  }, [pathname, search]);
+  return null;
+}
+
+/** One Back control per page (none on the area homes and sign-in pages). */
+export function BackButton({ className = "" }: { className?: string }) {
+  const pathname = usePathname();
+  const router = useRouter();
+  if (parentOf(pathname, "") === null) return null;
+  const go = () => {
+    const search = window.location.search;
+    const current = window.location.pathname + search;
+    const n = backSteps(readNav(), current);
+    if (n > 0) window.history.go(-n);
+    else router.push(parentOf(window.location.pathname, search) ?? "/");
+  };
+  return (
+    <div className={className}>
+      <button
+        type="button"
+        onClick={go}
+        className="inline-flex items-center gap-0.5 rounded-full border border-border bg-card py-1 pr-3 pl-1.5 text-xs font-semibold text-foreground/80 shadow-card transition hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+      >
+        <ChevronLeft aria-hidden className="size-4" />
+        Back
+      </button>
     </div>
   );
 }

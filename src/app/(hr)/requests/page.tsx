@@ -1,17 +1,21 @@
 import { and, asc, desc, eq, inArray, ne, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import Link from "next/link";
-import { notFound } from "next/navigation";
-import { AlarmClock, CalendarDays, Inbox, MessageSquareText, ShieldCheck, UserRoundCheck } from "lucide-react";
-import { decideRequestAction } from "@/app/actions/hr";
+import { AlarmClock, CalendarDays, CalendarPlus, Inbox, MessageSquareText, ShieldCheck, UserRoundCheck } from "lucide-react";
+import { applyLeaveAction, decideRequestAction } from "@/app/actions/hr";
 import { db } from "@/db";
-import { employees, entries, leaveTypes, users, type EntryType } from "@/db/schema";
+import { employees, entries, leaveTypes, users, type Employee, type EntryType } from "@/db/schema";
+import { LeaveFields } from "@/components/apply-leave";
+import { AutoSelect } from "@/components/client";
 import { DecideForms, KindChip, RequestStatus } from "@/components/requests";
-import { Avatar, Badge, Empty, Flash, PageHeader, Person } from "@/components/ui";
+import { Avatar, Badge, Card, Empty, Field, Flash, PageHeader, Person } from "@/components/ui";
 import { loadSheet } from "@/lib/attendance";
 import { loadCompOff } from "@/lib/compoff";
+import { employeeInScope } from "@/lib/hrctx";
+import { leaveChoice, loadLeaveBook, type Breakdown } from "@/lib/leave";
 import { readParams, type SearchParams } from "@/lib/params";
-import { anyRequests, requestDates } from "@/lib/requests";
+import { punchesLine, punchFixFacts, requestDates } from "@/lib/requests";
+import { isOwnRecord, OWN_ADD, UserError } from "@/lib/scope";
 import { ENTRY_LABEL } from "@/lib/rules";
 import { requireHr } from "@/lib/session";
 import { ago, dateLabel, duration, hhmm } from "@/lib/time";
@@ -21,16 +25,17 @@ const when = (d: Date | null) => (d ? d.toLocaleString("en-IN", { timeZone: "Asi
 const OVERDUE_HOURS = 48;
 
 const TABS: { key: string; label: string; types: EntryType[] }[] = [
-  { key: "all", label: "All", types: ["leave", "comp_off", "comp_off_claim", "on_duty", "regularise"] },
+  { key: "all", label: "All", types: ["leave", "comp_off", "comp_off_claim", "on_duty", "regularise", "punch_fix"] },
   { key: "leave", label: "Leave", types: ["leave"] },
   { key: "comp_off", label: "Comp-off", types: ["comp_off", "comp_off_claim"] },
   { key: "on_duty", label: "On-duty", types: ["on_duty"] },
   { key: "regularise", label: "Regularisation", types: ["regularise"] },
+  { key: "punch_fix", label: "Missed punch", types: ["punch_fix"] },
 ];
 
 export default async function RequestsPage({ searchParams }: { searchParams: SearchParams }) {
+  // Always on (REQ-009): every tenant's employees can ask for leave.
   const ctx = await requireHr();
-  if (!anyRequests(ctx.features)) notFound();
   const q = await readParams(searchParams);
   const tab = TABS.find((t) => t.key === (q("type") === "comp_off_claim" ? "comp_off" : q("type"))) ?? TABS[0];
   const scope = inArray(employees.unitId, ctx.allowed.length ? ctx.allowed : ["00000000-0000-0000-0000-000000000000"]);
@@ -77,11 +82,48 @@ export default async function RequestsPage({ searchParams }: { searchParams: Sea
     const c = sheet.cells.get(r.e.employeeId)?.get(r.e.fromDate);
     if (c) dayFacts.set(r.e.id, { inAt: c.inAt, outAt: c.outAt, workedMin: c.workedMin, shift: sheet.shiftMinutes.get(r.e.employeeId) ?? 510 });
   }
+  const fixFacts = await punchFixFacts(
+    db,
+    ctx.tenantId,
+    pending.filter((r) => r.e.type === "punch_fix").map((r) => ({ id: r.e.id, employeeId: r.e.employeeId, fromDate: r.e.fromDate, punchAt: r.e.punchAt })),
+  );
   const coEmpIds = [...new Set(pending.filter((r) => r.e.type === "comp_off").map((r) => r.e.employeeId))];
   const coEmps = coEmpIds.length ? await db.select().from(employees).where(inArray(employees.id, coEmpIds)) : [];
   const compOff = await loadCompOff(db, ctx.tenantId, coEmps, ctx.features);
   const count = (t: (typeof TABS)[number]) => allPending.filter((r) => t.types.includes(r.e.type)).length;
   const forManagers = allPending.filter(waitsForManager).length;
+
+  // "Apply leave for someone" (REQ-011): active employees of the user's units, grouped by unit, without the user's own record.
+  const pickable = ctx.allowed.length
+    ? (
+        await db
+          .select({ id: employees.id, name: employees.name, code: employees.code, unitId: employees.unitId })
+          .from(employees)
+          .where(and(eq(employees.tenantId, ctx.tenantId), eq(employees.active, true), inArray(employees.unitId, ctx.allowed)))
+          .orderBy(asc(employees.name))
+      ).filter((e) => !isOwnRecord(ctx.user, e.id))
+    : [];
+  const tabPath = tab.key === "all" ? "/requests" : `/requests?type=${tab.key}`;
+  let applyFor: Employee | null = null;
+  let applyRows: Breakdown[] = [];
+  let applyErr: string | null = null;
+  const wanted = q("employee");
+  if (wanted) {
+    try {
+      if (!/^[0-9a-f-]{36}$/i.test(wanted)) throw new UserError("Employee not found.");
+      const emp = await employeeInScope(db, ctx, wanted);
+      if (!emp.active) throw new UserError(`${emp.name} is not active.`);
+      if (isOwnRecord(ctx.user, emp.id)) throw new UserError(OWN_ADD);
+      applyFor = emp;
+      if (ctx.features.leave) {
+        const book = await loadLeaveBook(db, ctx.tenantId, [emp], ctx.today);
+        if (leaveChoice(ctx.features, ctx.categoryById.get(emp.categoryId), book.types).kind === "typed") applyRows = book.rows.get(emp.id) ?? [];
+      }
+    } catch (e) {
+      if (!(e instanceof UserError)) throw e;
+      applyErr = e.message;
+    }
+  }
 
   return (
     <>
@@ -90,8 +132,8 @@ export default async function RequestsPage({ searchParams }: { searchParams: Sea
         title="Requests"
         subtitle={
           managersOn
-            ? `${allPending.length} waiting · employees ask on the phone; each request goes to their reporting manager first. You can decide any of them.`
-            : `${allPending.length} waiting · employees send these from the phone app`
+            ? `${allPending.length} waiting · employees ask on the phone, or HR on the web; each request goes to their reporting manager first. You can decide any of them.`
+            : `${allPending.length} waiting · employees ask on the phone, or HR on the web`
         }
         actions={
           managersOn ? (
@@ -102,7 +144,37 @@ export default async function RequestsPage({ searchParams }: { searchParams: Sea
           ) : null
         }
       />
-      <Flash ok={q("ok")} err={q("err")} />
+      <Flash ok={q("ok")} err={q("err") ?? applyErr ?? undefined} />
+      <Card title="Apply leave for someone" icon={CalendarPlus} subtitle="Same checks as the phone; approved at once and recorded as entered by you" className="mb-6">
+        <form method="get" action="/requests" className="mb-3 max-w-md">
+          {tab.key !== "all" ? <input type="hidden" name="type" value={tab.key} /> : null}
+          <Field label="Employee">
+            <AutoSelect name="employee" defaultValue={applyFor?.id ?? ""} className="input">
+              <option value="">Choose an employee…</option>
+              {ctx.units.map((u) => {
+                const list = pickable.filter((e) => e.unitId === u.id);
+                return list.length ? (
+                  <optgroup key={u.id} label={u.name}>
+                    {list.map((e) => (
+                      <option key={e.id} value={e.id}>
+                        {e.name} · {e.code}
+                      </option>
+                    ))}
+                  </optgroup>
+                ) : null;
+              })}
+            </AutoSelect>
+          </Field>
+          <noscript>
+            <button className="btn mt-2">Choose</button>
+          </noscript>
+        </form>
+        {applyFor ? (
+          <LeaveFields action={applyLeaveAction} back={`${tabPath}${tab.key === "all" ? "?" : "&"}employee=${applyFor.id}`} employeeId={applyFor.id} rows={applyRows} today={ctx.today} submitLabel={`Apply leave for ${applyFor.name.split(" ")[0]}`} />
+        ) : (
+          <p className="text-xs text-muted-foreground">Choose the employee first: their leave types and what is available load here.</p>
+        )}
+      </Card>
       <nav className="rise mb-5 flex flex-wrap items-center gap-1.5" aria-label="Request kinds">
         {TABS.map((t) => {
           const n = count(t);
@@ -137,6 +209,7 @@ export default async function RequestsPage({ searchParams }: { searchParams: Sea
             const hours = (Date.now() - r.e.createdAt.getTime()) / 3_600_000;
             const overdue = withManager && hours >= OVERDUE_HOURS;
             const facts = dayFacts.get(r.e.id);
+            const fix = fixFacts.get(r.e.id);
             const co = r.e.type === "comp_off" ? compOff.get(r.e.employeeId) : undefined;
             return (
               <div key={r.e.id} className={`card rise relative overflow-hidden p-4 pl-5 transition hover:shadow-raised ${overdue ? "ring-1 ring-status-warning/40" : ""}`}>
@@ -164,6 +237,14 @@ export default async function RequestsPage({ searchParams }: { searchParams: Sea
                             In {hhmm(facts.inAt)} · Out {facts.outAt ? hhmm(facts.outAt) : r.e.fromDate === ctx.today ? "still in" : "missing"}
                             {r.e.type === "regularise" && facts.outAt ? ` · worked ${duration(facts.workedMin)} of ${duration(facts.shift)}` : ""}
                           </span>
+                        ) : null}
+                        {fix ? (
+                          <>
+                            <span className="num rounded-md bg-status-warning-soft px-2 py-0.5 text-xs font-semibold text-status-warning">
+                              add {fix.add} at {fix.time}
+                            </span>
+                            <span className="num rounded-md bg-muted px-2 py-0.5 text-xs text-foreground/80">now: {punchesLine(fix.now)}</span>
+                          </>
                         ) : null}
                         {co ? (
                           <span className="num rounded-md bg-status-progress-soft px-2 py-0.5 text-xs text-status-progress">Comp-off balance {co.balance}</span>
@@ -199,7 +280,11 @@ export default async function RequestsPage({ searchParams }: { searchParams: Sea
                         No answer for {ago(r.e.createdAt).replace(" ago", "")}
                       </span>
                     ) : null}
-                    <DecideForms action={decideRequestAction} entryId={r.e.id} back={tab.key === "all" ? "/requests" : `/requests?type=${tab.key}`} />
+                    {isOwnRecord(ctx.user, r.e.employeeId) ? (
+                      <Badge tone="neutral">Your request</Badge>
+                    ) : (
+                      <DecideForms action={decideRequestAction} entryId={r.e.id} back={tabPath} />
+                    )}
                   </div>
                 </div>
               </div>
@@ -232,7 +317,10 @@ export default async function RequestsPage({ searchParams }: { searchParams: Sea
                   <td>
                     <KindChip type={r.e.type} leaveCode={r.leave} />
                   </td>
-                  <td className="whitespace-nowrap">{requestDates(r.e)}</td>
+                  <td className="whitespace-nowrap">
+                    {requestDates(r.e)}
+                    {r.e.punchAt ? <span className="text-muted-foreground"> · at {hhmm(r.e.punchAt)}</span> : null}
+                  </td>
                   <td>
                     <RequestStatus status={r.e.status} />
                     {r.e.decisionNote && r.e.status !== "cancelled" ? <span className="text-xs text-muted-foreground"> · {r.e.decisionNote}</span> : null}
@@ -249,6 +337,7 @@ export default async function RequestsPage({ searchParams }: { searchParams: Sea
       <p className="mt-3 text-xs text-muted-foreground">
         {ENTRY_LABEL.regularise}: the day counts as present with full shift hours.
         {ctx.features["comp-off"] ? ` ${ENTRY_LABEL.comp_off_claim}: one comp-off day for working on a weekly off or holiday.` : ""}
+        {ctx.features["employee-app.punch-fix"] ? ` ${ENTRY_LABEL.punch_fix}: approving adds the forgotten punch at that time, as a manual punch.` : ""}
       </p>
     </>
   );

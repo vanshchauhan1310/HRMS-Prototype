@@ -1,5 +1,6 @@
 // The attendance rules (plan section 4). Pure: no database, no clock.
 import type { DayStatus, EntryType } from "@/db/schema";
+import { dateLabel, hhmm, istDate, istMinutes } from "./time";
 
 export type { DayStatus };
 
@@ -38,7 +39,7 @@ export interface DayInput {
   shiftMinutes: number;
   /** The OT rule when this employee earns OT (category + overtime switch), else null */
   ot: OtRule | null;
-  /** Today is still running: one punch means "in, not out yet", not a missing punch */
+  /** Today is still running: an odd punch count means "in, not out yet", not a missing punch */
   isToday: boolean;
 }
 
@@ -56,6 +57,69 @@ export interface DayResult {
   leaveCode: string | null;
   /** Regularised: present, and worked = the shift, whatever the punches say */
   regularised: boolean;
+  /** The day's in→out pairs, from the deduplicated punches by order (In, Out, In, Out …) */
+  pairs: PunchPair[];
+  /** The last punch when the count is odd: still in today, a missing punch on a past day */
+  openIn: Date | null;
+}
+
+export interface PunchPair {
+  inAt: Date;
+  outAt: Date | null;
+}
+
+export interface Paired {
+  pairs: PunchPair[];
+  /** Minutes inside the closed pairs, rounded once */
+  closedMin: number;
+  openIn: Date | null;
+}
+
+/**
+ * Pairs sorted, deduplicated punches by order: In, Out, In, Out …. One pass, O(p).
+ * Only closed pairs count towards `closedMin`; a trailing odd punch is `openIn`.
+ */
+export function pairPunches(ps: Date[]): Paired {
+  const pairs: PunchPair[] = [];
+  let closedMs = 0;
+  for (let i = 0; i < ps.length; i += 2) {
+    const inAt = ps[i];
+    const outAt = ps[i + 1] ?? null;
+    if (outAt) closedMs += outAt.getTime() - inAt.getTime();
+    pairs.push({ inAt, outAt });
+  }
+  const openIn = ps.length % 2 === 1 ? ps[ps.length - 1] : null;
+  return { pairs, closedMin: Math.round(closedMs / 60_000), openIn };
+}
+
+/** Minutes between each Out and the next In (breaks). */
+export function breakMinutes(pairs: PunchPair[]): number {
+  let ms = 0;
+  for (let k = 1; k < pairs.length; k++) {
+    const prevOut = pairs[k - 1].outAt;
+    if (prevOut) ms += pairs[k].inAt.getTime() - prevOut.getTime();
+  }
+  return Math.round(ms / 60_000);
+}
+
+/**
+ * In/Out labels for a day's sorted punches (all of them, double reads included):
+ * the punches `dedupePunches` keeps are In, Out, In … by order; a dropped double read is null. One pass.
+ */
+export function labelPunches(sorted: Date[]): ("In" | "Out" | null)[] {
+  const out: ("In" | "Out" | null)[] = [];
+  let last: Date | null = null;
+  let kept = 0;
+  for (const p of sorted) {
+    if (last && p.getTime() - last.getTime() < DUPLICATE_WINDOW_MINUTES * 60_000) {
+      out.push(null);
+      continue;
+    }
+    out.push(kept % 2 === 0 ? "In" : "Out");
+    kept++;
+    last = p;
+  }
+  return out;
 }
 
 export function dedupePunches(punches: Date[]): Date[] {
@@ -69,6 +133,19 @@ export function dedupePunches(punches: Date[]): Date[] {
   return kept;
 }
 
+/**
+ * REQ-034: when the next punch would count, given today's punches so far. A punch within DUPLICATE_WINDOW_MINUTES of
+ * the last counted one is a double read and is ignored everywhere, so the phone refuses it instead of saving it.
+ * Returns null when a punch now counts; otherwise the time it will (rounded up to the minute, as shown to people).
+ */
+export function nextPunchAt(punches: Date[], now: Date): Date | null {
+  const last = dedupePunches(punches).at(-1);
+  if (!last) return null;
+  const at = last.getTime() + DUPLICATE_WINDOW_MINUTES * 60_000;
+  if (now.getTime() >= at) return null;
+  return new Date(Math.ceil(at / 60_000) * 60_000);
+}
+
 export function otFromExtra(extraMinutes: number, rule: OtRule = DEFAULT_OT_RULE): number {
   if (extraMinutes <= 0 || extraMinutes < rule.minMinutes) return 0;
   const step = Math.max(1, rule.stepMinutes);
@@ -77,10 +154,13 @@ export function otFromExtra(extraMinutes: number, rule: OtRule = DEFAULT_OT_RULE
 
 export function computeDay(input: DayInput): DayResult {
   const ps = dedupePunches(input.punches);
+  const { pairs, closedMin, openIn } = pairPunches(ps);
   const inAt = ps[0] ?? null;
-  const outAt = ps.length >= 2 ? ps[ps.length - 1] : null;
-  const workedMin = inAt && outAt ? Math.round((outAt.getTime() - inAt.getTime()) / 60_000) : 0;
-  const onePunch = ps.length === 1 && !input.isToday;
+  // The last closed pair's Out: the last punch when the count is even, the second-to-last when odd.
+  const lastClosed = ps.length % 2 === 0 ? pairs[pairs.length - 1] : pairs[pairs.length - 2];
+  const outAt = lastClosed?.outAt ?? null;
+  const workedMin = closedMin;
+  const missing = openIn !== null && !input.isToday;
 
   // 1. An entry (leave, comp-off, on-duty) decides the day.
   if (input.entry) {
@@ -95,6 +175,8 @@ export function computeDay(input: DayInput): DayResult {
       offDayWork: false,
       leaveCode: input.entry.type === "leave" ? (input.entry.leaveCode ?? null) : null,
       regularised: false,
+      pairs,
+      openIn,
     };
   }
   // 2. Regularised (approved by the manager or HR): present with the shift's hours, no OT.
@@ -110,6 +192,8 @@ export function computeDay(input: DayInput): DayResult {
       offDayWork: false,
       leaveCode: null,
       regularised: true,
+      pairs,
+      openIn,
     };
   }
   // 3. No punch: off day or absent.
@@ -125,21 +209,25 @@ export function computeDay(input: DayInput): DayResult {
       offDayWork: false,
       leaveCode: null,
       regularised: false,
+      pairs: [],
+      openIn: null,
     };
   }
   // 4. Any punch: present, also on an off day.
-  const otMin = input.ot && outAt ? otFromExtra(workedMin - input.shiftMinutes, input.ot) : 0;
+  const otMin = input.ot && outAt && !missing ? otFromExtra(workedMin - input.shiftMinutes, input.ot) : 0;
   return {
     status: "present",
     inAt,
     outAt,
     workedMin,
     otMin,
-    missingPunch: onePunch,
+    missingPunch: missing,
     offReason: input.off,
     offDayWork: input.off !== null,
     leaveCode: null,
     regularised: false,
+    pairs,
+    openIn,
   };
 }
 
@@ -148,7 +236,7 @@ export function computeDay(input: DayInput): DayResult {
  * punch-out is missing, or the hours are at least REGULARISE_SHORT_MINUTES short of the shift.
  */
 export function regulariseProblem(
-  c: Pick<DayResult, "status" | "inAt" | "outAt" | "workedMin" | "offDayWork" | "regularised"> & { blank?: boolean },
+  c: Pick<DayResult, "status" | "inAt" | "outAt" | "workedMin" | "offDayWork" | "regularised" | "missingPunch"> & { blank?: boolean },
   shiftMinutes: number,
 ): string | null {
   if (c.blank) return "There is no attendance for this day yet.";
@@ -156,10 +244,67 @@ export function regulariseProblem(
   if (c.status === "leave" || c.status === "comp_off" || c.status === "on_duty") return `This day is already ${STATUS_LABEL[c.status]}.`;
   if (c.status === "off" || c.offDayWork) return "There is no shift on a weekly off or holiday: nothing to regularise.";
   if (c.status === "absent" || !c.inAt) return "There is no punch on this day. Ask for leave or on-duty instead.";
-  if (c.outAt && c.workedMin > shiftMinutes - REGULARISE_SHORT_MINUTES) {
+  if (c.outAt && !c.missingPunch && c.workedMin > shiftMinutes - REGULARISE_SHORT_MINUTES) {
     return `The hours on this day are within ${REGULARISE_SHORT_MINUTES} minutes of the full shift: nothing to regularise.`;
   }
   return null;
+}
+
+/**
+ * Why a missed punch can't be added at `at` on `date`, or null when it can (REQ-019 #5). Absent and off days are
+ * allowed: a forgotten check-in on a day with no punch is the case regularisation can't cover.
+ */
+export function punchFixProblem(p: {
+  cell: (Pick<DayResult, "status" | "regularised"> & { blank?: boolean }) | null | undefined;
+  dayPunches: readonly Date[];
+  at: Date;
+  now: Date;
+  date: string;
+}): string | null {
+  if (p.at.getTime() > p.now.getTime()) return "A punch can't be in the future.";
+  if (istDate(p.at) !== p.date) return `The time must be on ${dateLabel(p.date)}.`;
+  const c = p.cell;
+  if (!c || c.blank) return "There is no attendance for this day yet.";
+  if (c.status === "leave" || c.status === "comp_off" || c.status === "on_duty") return `This day is already ${STATUS_LABEL[c.status]}.`;
+  if (c.regularised) return "This day is regularised: it already counts the full shift.";
+  const near = p.dayPunches.find((x) => Math.abs(x.getTime() - p.at.getTime()) < DUPLICATE_WINDOW_MINUTES * 60_000);
+  if (near) return `There is already a punch at ${hhmm(near)}.`;
+  return null;
+}
+
+/** The label a fixed punch at `at` takes among the day's punches, by position (REQ-019 #10): "In" or "Out". */
+export function punchFixLabel(at: Date, dayPunches: readonly Date[]): "In" | "Out" {
+  const all = [...dayPunches, at].sort((a, b) => a.getTime() - b.getTime());
+  const labels = labelPunches(all);
+  return labels[all.indexOf(at)] ?? "In";
+}
+
+export interface LateEarlyInput {
+  day: Pick<DayResult, "status" | "inAt" | "outAt" | "openIn" | "missingPunch" | "offDayWork" | "regularised">;
+  shift: { startMin: number; endMin: number };
+  graceMin: number;
+  isToday: boolean;
+  /** IST minutes after midnight now; read only when isToday */
+  nowMin: number;
+}
+
+/**
+ * Late and early minutes against the shift. Grace only decides whether a day is marked; once it is,
+ * the minutes count from the shift edge. null = not measured, 0 = on time.
+ */
+export function lateEarly(input: LateEarlyInput): { lateMin: number | null; earlyMin: number | null } {
+  const { day, shift, graceMin } = input;
+  if (day.status !== "present" || day.regularised || day.offDayWork || !day.inAt || shift.endMin <= shift.startMin) {
+    return { lateMin: null, earlyMin: null };
+  }
+  const inMin = istMinutes(day.inAt);
+  const lateMin = inMin > shift.startMin + graceMin ? inMin - shift.startMin : 0;
+  if (!day.outAt || day.missingPunch || day.openIn || (input.isToday && input.nowMin < shift.endMin)) {
+    return { lateMin, earlyMin: null };
+  }
+  const outMin = istMinutes(day.outAt);
+  const earlyMin = outMin < shift.endMin - graceMin ? shift.endMin - outMin : 0;
+  return { lateMin, earlyMin };
 }
 
 /** A comp-off can be claimed for a weekly off or holiday with both an in and an out punch. */
@@ -195,6 +340,7 @@ export const ENTRY_LABEL: Record<EntryType, string> = {
   on_duty: "On-Duty",
   regularise: "Regularisation",
   comp_off_claim: "Comp-Off claim",
+  punch_fix: "Missed punch fix",
 };
 
 export function statusCode(r: Pick<DayResult, "status" | "offReason"> & { leaveCode?: string | null; regularised?: boolean }): string {

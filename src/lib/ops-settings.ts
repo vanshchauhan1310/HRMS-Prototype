@@ -1,12 +1,12 @@
 // Settings: units, shifts, holidays and HR users. HR Admin only.
-import { and, eq } from "drizzle-orm";
+import { and, eq, ne } from "drizzle-orm";
 import { z } from "zod";
 import type { Db } from "@/db";
-import { holidays, shifts, units, users } from "@/db/schema";
+import { employees, holidays, shifts, units, users } from "@/db/schema";
 import { audit } from "./audit";
 import type { HrCtx } from "./hrctx";
 import { firstError } from "./ops-employees";
-import { hashPassword, MIN_PASSWORD_LENGTH } from "./password";
+import { optionalMobile, sameMobile } from "./otp";
 import { assertAdmin, UserError } from "./scope";
 import { isDate, parseHhmm } from "./time";
 
@@ -87,20 +87,48 @@ export async function deleteHoliday(db: Db, ctx: HrCtx, id: string) {
   });
 }
 
-const userInput = z.object({
+export const userInput = z.object({
   email: z.string().trim().toLowerCase().email("Enter a valid email"),
+  /** Optional, for SMS sign-in codes; stored normalised (REQ-002) */
+  mobile: z
+    .string()
+    .default("")
+    .transform((v, c) => {
+      const m = optionalMobile(v);
+      if (m === null) {
+        c.addIssue({ code: "custom", message: "Mobile: enter a 10-digit number, or +country code and number" });
+        return z.NEVER;
+      }
+      return m;
+    }),
   name: z.string().trim().min(2, "Name is required").max(80),
   role: z.enum(["hr_admin", "unit_hr"]),
   unitId: z.string().uuid().nullable(),
   active: z.boolean(),
+  /** Optional link to the user's own employee record, by Employee ID (REQ-010); blank removes the link */
+  employeeCode: z.string().trim().max(20, "Employee ID is too long").default(""),
 });
 
 export async function saveUser(db: Db, ctx: HrCtx, id: string | null, raw: unknown): Promise<string> {
   assertAdmin(ctx.user);
   const p = userInput.safeParse(raw);
   if (!p.success) throw new UserError(firstError(p.error));
-  const v = { ...p.data, unitId: p.data.role === "unit_hr" ? p.data.unitId : null };
-  if (v.role === "unit_hr" && !v.unitId) throw new UserError("A Unit HR needs a unit.");
+  const { employeeCode, ...rest } = p.data;
+  const base = { ...rest, unitId: rest.role === "unit_hr" ? rest.unitId : null };
+  if (base.role === "unit_hr" && !base.unitId) throw new UserError("A Unit HR needs a unit.");
+  // The linked employee: an active employee of this tenant, in any unit, not linked to another HR user.
+  let employeeId: string | null = null;
+  if (employeeCode) {
+    const [emp] = await db
+      .select({ id: employees.id })
+      .from(employees)
+      .where(and(eq(employees.tenantId, ctx.tenantId), eq(employees.code, employeeCode), eq(employees.active, true)));
+    if (!emp) throw new UserError(`No active employee with ID ${employeeCode}.`);
+    const [other] = await db.select({ id: users.id, name: users.name }).from(users).where(and(eq(users.tenantId, ctx.tenantId), eq(users.employeeId, emp.id)));
+    if (other && other.id !== id) throw new UserError(`${employeeCode} is already linked to ${other.name}.`);
+    employeeId = emp.id;
+  }
+  const v = { ...base, employeeId };
   if (v.unitId) {
     const [u] = await db.select({ id: units.id }).from(units).where(and(eq(units.tenantId, ctx.tenantId), eq(units.id, v.unitId)));
     if (!u) throw new UserError("Unit not found.");
@@ -108,6 +136,14 @@ export async function saveUser(db: Db, ctx: HrCtx, id: string | null, raw: unkno
   if (id === ctx.user.id && (v.role !== "hr_admin" || !v.active)) throw new UserError("You can't remove your own HR Admin access.");
   const [clash] = await db.select({ id: users.id }).from(users).where(and(eq(users.tenantId, ctx.tenantId), eq(users.email, v.email)));
   if (clash && clash.id !== id) throw new UserError(`${v.email} already has an account.`);
+  if (v.mobile) {
+    const others = await db
+      .select({ id: users.id, name: users.name, mobile: users.mobile })
+      .from(users)
+      .where(and(eq(users.tenantId, ctx.tenantId), eq(users.active, true), ne(users.mobile, "")));
+    const taken = sameMobile(others, v.mobile).find((u) => u.id !== id);
+    if (taken) throw new UserError(`Mobile ${v.mobile} is already used by ${taken.name}. Each HR user needs their own.`);
+  }
   return db.transaction(async (tx) => {
     let userId = id;
     if (id) {
@@ -117,21 +153,7 @@ export async function saveUser(db: Db, ctx: HrCtx, id: string | null, raw: unkno
       const [row] = await tx.insert(users).values({ tenantId: ctx.tenantId, ...v }).returning({ id: users.id });
       userId = row.id;
     }
-    await audit(tx, ctx.tenantId, ctx.actor, { action: id ? "user.edit" : "user.add", entity: "user", entityId: userId, details: v });
+    await audit(tx, ctx.tenantId, ctx.actor, { action: id ? "user.edit" : "user.add", entity: "user", entityId: userId, details: { ...v, employeeCode: employeeCode || null } });
     return userId!;
-  });
-}
-
-export async function setUserPassword(db: Db, ctx: HrCtx, userId: string, password: string) {
-  assertAdmin(ctx.user);
-  if (password.length < MIN_PASSWORD_LENGTH) throw new UserError(`Password: at least ${MIN_PASSWORD_LENGTH} characters.`);
-  await db.transaction(async (tx) => {
-    const res = await tx
-      .update(users)
-      .set({ passwordHash: hashPassword(password) })
-      .where(and(eq(users.tenantId, ctx.tenantId), eq(users.id, userId)))
-      .returning({ id: users.id });
-    if (!res.length) throw new UserError("User not found.");
-    await audit(tx, ctx.tenantId, ctx.actor, { action: "user.password", entity: "user", entityId: userId });
   });
 }

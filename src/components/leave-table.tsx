@@ -1,23 +1,10 @@
 import type { Breakdown } from "@/lib/leave";
+import { leaveTone } from "@/lib/leave-colours";
 
 const n = (x: number) => (Number.isInteger(x) ? String(x) : x.toFixed(2).replace(/0$/, ""));
 
-/** A steady colour per leave code, so PL / CL / SL look the same on every screen. */
-export function leaveTone(code: string): { chip: string; bar: string } {
-  switch (code.toUpperCase()) {
-    case "PL":
-    case "EL":
-      return { chip: "bg-primary-soft text-primary ring-primary/20", bar: "bg-primary" };
-    case "CL":
-      return { chip: "bg-teal-soft text-teal ring-teal/20", bar: "bg-teal" };
-    case "SL":
-      return { chip: "bg-status-info-soft text-status-info ring-status-info/20", bar: "bg-status-info" };
-    case "CO":
-      return { chip: "bg-status-progress-soft text-status-progress ring-status-progress/20", bar: "bg-status-progress" };
-    default:
-      return { chip: "bg-muted text-foreground/80 ring-border", bar: "bg-status-neutral" };
-  }
-}
+/** A steady colour per leave code, so PL / CL / SL look the same on every screen (REQ-028). */
+export { leaveTone };
 
 export function LeaveCode({ code }: { code: string }) {
   return <span className={`inline-grid h-7 min-w-9 place-items-center rounded-md px-1.5 text-[12px] font-bold tracking-wide ring-1 ring-inset ${leaveTone(code).chip}`}>{code}</span>;

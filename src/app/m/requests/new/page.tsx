@@ -6,10 +6,10 @@ import { PhoneHeader } from "@/components/phone";
 import { KIND_META, KindIcon } from "@/components/requests";
 import { Avatar, Field, Flash } from "@/components/ui";
 import { loadCompOff } from "@/lib/compoff";
-import { loadLeaveBook } from "@/lib/leave";
+import { leaveChoice, loadLeaveBook } from "@/lib/leave";
 import { readParams, type SearchParams } from "@/lib/params";
 import { activeManagerOf } from "@/lib/people";
-import { eligibleDays, REQUEST_DAYS_BACK, REQUEST_KINDS, type RequestKind } from "@/lib/requests";
+import { eligibleDays, punchFixDays, REQUEST_DAYS_BACK, REQUEST_KINDS, type RequestKind } from "@/lib/requests";
 import { ENTRY_LABEL } from "@/lib/rules";
 import { requireEmployee } from "@/lib/session";
 import { addDays, dateLabel, dayName, duration, hhmm, weekOf } from "@/lib/time";
@@ -22,6 +22,7 @@ const PLACEHOLDER: Record<RequestKind, string> = {
   comp_off_claim: "e.g. Worked on Sunday for the dispatch",
   on_duty: "e.g. Customer visit at JSW Dolvi",
   regularise: "e.g. Had to leave early: family emergency",
+  punch_fix: "e.g. Forgot to check out at the gate",
 };
 
 export default async function NewRequest({ searchParams }: { searchParams: SearchParams }) {
@@ -34,11 +35,17 @@ export default async function NewRequest({ searchParams }: { searchParams: Searc
   const to = manager ? manager.name.split(" ")[0] : "HR";
   const meta = KIND_META[kind];
 
-  const book = kind === "leave" ? await loadLeaveBook(db, tenant.id, [emp], today) : null;
-  const leaveRows = book?.rows.get(emp.id) ?? [];
+  // Typed leave with the balance where the switch and category allow it; else plain leave (REQ-009).
+  const book = kind === "leave" && can.leave ? await loadLeaveBook(db, tenant.id, [emp], today) : null;
+  const typed = !!book && leaveChoice(ctx.features, ctx.category, book.types).kind === "typed";
+  const leaveRows = typed ? (book?.rows.get(emp.id) ?? []) : [];
+  // Picked from the leave-type menu on My leave (REQ-027); ignored unless it is one of this employee's types.
+  const pickedType = leaveRows.find((r) => r.type.id === q("leaveType"))?.type.id;
   const compOff = kind === "comp_off" ? (await loadCompOff(db, tenant.id, [emp], ctx.features)).get(emp.id) : undefined;
   const days = kind === "regularise" || kind === "comp_off_claim" ? await eligibleDays(db, emp, kind, today, settings.regularisePerWeek) : [];
-  const picked = q("d") && days.some((d) => d.date === q("d") && !d.blocked) ? q("d") : days.find((d) => !d.blocked)?.date;
+  const fixDays = kind === "punch_fix" ? await punchFixDays(db, emp, today, settings.punchFixPerWeek) : [];
+  const pickable = kind === "punch_fix" ? fixDays : days;
+  const picked = q("d") && pickable.some((d) => d.date === q("d") && !d.blocked) ? q("d") : pickable.find((d) => !d.blocked)?.date;
   const week = weekOf(today);
   const minDate = addDays(today, -REQUEST_DAYS_BACK);
   const dateFields = (
@@ -51,11 +58,12 @@ export default async function NewRequest({ searchParams }: { searchParams: Searc
       </Field>
     </div>
   );
-  const noDays = (kind === "regularise" || kind === "comp_off_claim") && !days.some((d) => !d.blocked);
+  const noDays = ((kind === "regularise" || kind === "comp_off_claim") && !days.some((d) => !d.blocked)) || (kind === "punch_fix" && !fixDays.some((d) => !d.blocked));
 
   return (
-    <main className="px-4 pt-5 pb-4">
-      <PhoneHeader title={meta.verb} back="/m/requests" sub={meta.hint} />
+    <main className="max-w-[calc(576px+2rem)] px-4 pt-5 pb-4">
+      {/* Forms stay at most 576px wide (REQ-022 #7), so dates and times never stretch across a laptop. */}
+      <PhoneHeader title={meta.verb} sub={meta.hint} />
       <Flash ok={q("ok")} err={q("err")} />
 
       {kind === "regularise" ? (
@@ -67,6 +75,15 @@ export default async function NewRequest({ searchParams }: { searchParams: Searc
               {settings.regularisePerWeek} day{settings.regularisePerWeek === 1 ? "" : "s"} a week
             </b>{" "}
             (Monday–Sunday; this week: {dateLabel(week.from)} – {dateLabel(week.to)}).
+          </p>
+        </div>
+      ) : null}
+      {kind === "punch_fix" ? (
+        <div className="card rise mb-4 flex items-start gap-3 bg-status-warning-soft/50 p-3.5 text-[13px]">
+          <KindIcon type="punch_fix" size={34} />
+          <p className="text-foreground/85">
+            Forgot to check in or out? Give the real time. Once approved, the punch is added and your hours are worked out from it. You can fix{" "}
+            <b>{settings.punchFixPerWeek} a week</b> (Monday–Sunday; this week: {dateLabel(week.from)} – {dateLabel(week.to)}).
           </p>
         </div>
       ) : null}
@@ -92,7 +109,11 @@ export default async function NewRequest({ searchParams }: { searchParams: Searc
           <div className="mx-auto mb-2 w-fit">
             <KindIcon type={kind} size={44} />
           </div>
-          {kind === "regularise"
+          {kind === "punch_fix"
+            ? fixDays.length
+              ? "This week's missed-punch fixes are used up. Talk to HR if you need more."
+              : `No day to fix in the last ${REQUEST_DAYS_BACK} days.`
+            : kind === "regularise"
             ? days.length
               ? "This week's regularisations are used up. Talk to HR if you need more."
               : `No day to regularise in the last ${REQUEST_DAYS_BACK} days: every working day has its punch-out and full hours.`
@@ -103,20 +124,62 @@ export default async function NewRequest({ searchParams }: { searchParams: Searc
           <input type="hidden" name="kind" value={kind} />
           {kind === "leave" ? (
             <>
-              <Field label="Leave type">
-                <select name="leaveTypeId" className="input h-11">
-                  {leaveRows.map((r) => (
-                    <option key={r.type.id} value={r.type.id}>
-                      {r.type.code} · {r.type.name}
-                      {r.tracked ? ` (${n(r.available)} available)` : ""}
-                    </option>
-                  ))}
-                </select>
-              </Field>
+              {typed ? (
+                <Field label="Leave type">
+                  <select name="leaveTypeId" defaultValue={pickedType} className="input h-11">
+                    {leaveRows.map((r) => (
+                      <option key={r.type.id} value={r.type.id}>
+                        {r.type.code} · {r.type.name}
+                        {r.tracked ? ` (${n(r.available)} available)` : ""}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+              ) : (
+                <div>
+                  <span className="label">Leave type</span>
+                  <div className="flex h-11 items-center rounded-lg bg-muted/60 px-3 text-sm text-foreground/80">Leave (no balance kept)</div>
+                </div>
+              )}
               {dateFields}
             </>
           ) : kind === "comp_off" || kind === "on_duty" ? (
             dateFields
+          ) : kind === "punch_fix" ? (
+            <>
+              <fieldset>
+                <legend className="label">Which day?</legend>
+                <div className="space-y-2">
+                  {fixDays.slice(0, 12).map((d) => (
+                    <label
+                      key={d.date}
+                      className={`flex items-center gap-3 rounded-xl border border-border bg-card px-3 py-2.5 transition has-[:checked]:border-primary has-[:checked]:bg-primary-soft/50 has-[:checked]:ring-1 has-[:checked]:ring-primary/30 ${
+                        d.blocked ? "opacity-50" : "cursor-pointer"
+                      }`}
+                    >
+                      <input type="radio" name="from" value={d.date} defaultChecked={d.date === picked} disabled={!!d.blocked} required className="size-4 accent-primary" />
+                      <span className="grid w-11 shrink-0 text-center leading-tight">
+                        <span className="num text-lg font-semibold">{d.date.slice(8)}</span>
+                        <span className="text-[10.5px] font-medium text-muted-foreground uppercase">{dayName(d.date)}</span>
+                      </span>
+                      <span className="min-w-0 flex-1 text-[12.5px] leading-snug">
+                        <span className="num block font-medium">
+                          {d.punches.length
+                            ? d.punches.map((p) => (p.label ? `${p.label} ${p.time}` : `(${p.time} double read)`)).join(" · ")
+                            : "No punches"}
+                        </span>
+                        <span className={`block ${d.missingPunch ? "text-status-danger" : "text-muted-foreground"}`}>
+                          {d.blocked ? d.blocked : d.missingPunch ? "A punch is missing" : d.date === today ? "Today" : dateLabel(d.date)}
+                        </span>
+                      </span>
+                    </label>
+                  ))}
+                </div>
+              </fieldset>
+              <Field label="The real time of the missed punch">
+                <input type="time" name="time" required className="input h-11" />
+              </Field>
+            </>
           ) : (
             <fieldset>
               <legend className="label">{kind === "regularise" ? "Which day?" : "Which off day did you work?"}</legend>

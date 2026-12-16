@@ -90,6 +90,12 @@ export function duration(min: number): string {
   return m ? `${h}h ${m}m` : `${h}h`;
 }
 
+/** 510 → "8:30", 65 → "1:05"; 0 or less → "" (hours:minutes, for Excel) */
+export function hMm(min: number): string {
+  if (min <= 0) return "";
+  return `${Math.floor(min / 60)}:${pad(min % 60)}`;
+}
+
 /** 90 → "1.5" (hours, for reports) */
 export function hoursDecimal(min: number): number {
   return Math.round((min / 60) * 100) / 100;

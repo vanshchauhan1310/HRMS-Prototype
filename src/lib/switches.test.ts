@@ -37,6 +37,13 @@ describe("feature switches (same rules as ROQIT's entitlements)", () => {
     expect(entitledFromRows(rows({ overtime: { enabled: true, expiresAt: new Date("2026-12-01T00:00:00Z") } }), "overtime", now)).toBe(false);
     expect(entitledFromRows(rows({ overtime: { enabled: true, expiresAt: new Date("2027-01-01T00:00:00Z") } }), "overtime", now)).toBe(true);
   });
+  it("missed-punch fixes: in the catalog after regularisation, off by default, off when employee-app is off (REQ-019 #2)", () => {
+    const keys = FEATURES.map((f) => f.key as string);
+    expect(keys.indexOf("employee-app.punch-fix")).toBe(keys.indexOf("employee-app.regularise") + 1);
+    expect(resolveFeatures(rows({}))["employee-app.punch-fix"]).toBe(false);
+    expect(entitledFromRows(rows({ "employee-app.punch-fix": true }), "employee-app.punch-fix")).toBe(true);
+    expect(entitledFromRows(rows({ "employee-app": false, "employee-app.punch-fix": true }), "employee-app.punch-fix")).toBe(false);
+  });
   it("every catalog key resolves, and every child's parent is in the catalog", () => {
     const keys = new Set<string>(FEATURES.map((f) => f.key));
     expect(Object.keys(resolveFeatures(rows({})))).toHaveLength(FEATURES.length);
@@ -47,8 +54,19 @@ describe("feature switches (same rules as ROQIT's entitlements)", () => {
 describe("tenant settings", () => {
   it("missing or bad values fall back to the defaults, key by key", () => {
     expect(readSettings(null)).toEqual(DEFAULT_SETTINGS);
-    expect(readSettings({ otMinMinutes: 45, otStepMinutes: "x", leaveYearStartMonth: 13 })).toEqual({ otMinMinutes: 45, otStepMinutes: 30, leaveYearStartMonth: 1, regularisePerWeek: 1 });
+    expect(readSettings({ otMinMinutes: 45, otStepMinutes: "x", leaveYearStartMonth: 13 })).toEqual({ otMinMinutes: 45, otStepMinutes: 30, leaveYearStartMonth: 1, regularisePerWeek: 1, punchFixPerWeek: 2, graceMin: 10 });
     expect(readSettings({ leaveYearStartMonth: 4 }).leaveYearStartMonth).toBe(4);
+    expect(readSettings(null).graceMin).toBe(10);
+    expect(readSettings({ graceMin: 15 }).graceMin).toBe(15);
+    expect(readSettings({ graceMin: 121 }).graceMin).toBe(10);
+    expect(readSettings({ graceMin: "x" }).graceMin).toBe(10);
+  });
+  it("missed-punch fixes a week: default 2, 1–7 (REQ-019 #3)", () => {
+    expect(readSettings({}).punchFixPerWeek).toBe(2);
+    expect(readSettings({ punchFixPerWeek: 0 }).punchFixPerWeek).toBe(2);
+    expect(readSettings({ punchFixPerWeek: 8 }).punchFixPerWeek).toBe(2);
+    expect(readSettings({ punchFixPerWeek: "x" }).punchFixPerWeek).toBe(2);
+    expect(readSettings({ punchFixPerWeek: 3 }).punchFixPerWeek).toBe(3);
   });
 });
 

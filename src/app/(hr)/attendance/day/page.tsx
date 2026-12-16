@@ -11,12 +11,12 @@ import { employeeInScope } from "@/lib/hrctx";
 import { typesFor } from "@/lib/leave";
 import { monthState } from "@/lib/months";
 import { qs, readParams, type SearchParams } from "@/lib/params";
-import { ENTRY_LABEL } from "@/lib/rules";
+import { breakMinutes, ENTRY_LABEL, labelPunches } from "@/lib/rules";
 import { UserError } from "@/lib/scope";
 import { requireHr } from "@/lib/session";
-import { addDays, dateLabel, duration, hhmm, isDate, istStart, monthLabel, monthOf } from "@/lib/time";
+import { addDays, dateLabel, duration, hhmm, isDate, istStart, minutesToHhmm, monthLabel, monthOf } from "@/lib/time";
 
-const SOURCE_LABEL = { device: "Face device", phone: "Phone", manual: "Added by HR" } as const;
+const SOURCE_LABEL = { device: "Face device", phone: "Phone", manual: "Added by HR", web: "Web" } as const;
 
 export default async function DayPage({ searchParams }: { searchParams: SearchParams }) {
   const ctx = await requireHr();
@@ -57,8 +57,10 @@ export default async function DayPage({ searchParams }: { searchParams: SearchPa
         gte(entries.toDate, date),
       ),
     );
-  // A day holds at most one day entry (leave, comp-off, on-duty or a regularisation); a comp-off claim sits beside it.
-  const found = dayEntries.find((x) => x.e.type !== "comp_off_claim");
+  // A day holds at most one day entry (leave, comp-off, on-duty or a regularisation); a comp-off claim and
+  // missed-punch fixes (REQ-019) sit beside it.
+  const found = dayEntries.find((x) => x.e.type !== "comp_off_claim" && x.e.type !== "punch_fix");
+  const fixes = dayEntries.filter((x) => x.e.type === "punch_fix" && x.e.status === "pending");
   const claim = dayEntries.find((x) => x.e.type === "comp_off_claim");
   const entry = found?.e;
   const category = ctx.categoryById.get(emp.categoryId);
@@ -74,6 +76,13 @@ export default async function DayPage({ searchParams }: { searchParams: SearchPa
     .limit(20);
 
   const back = `/attendance/day${qs({ e: emp.id, d: date })}`;
+  // In/Out by order among the counted (non-voided, deduplicated) punches; a double read is marked, not counted.
+  const live = dayPunches.filter(({ p }) => !p.voidedAt);
+  const liveLabels = labelPunches(live.map(({ p }) => p.at));
+  const labelOf = new Map(live.map(({ p }, i) => [p.id, liveLabels[i]]));
+  const breakMin = cell ? breakMinutes(cell.pairs) : 0;
+  const shiftWin = sheet.shiftWindow.get(emp.id);
+  const mark = (n: number | null, zero: string) => (n === null ? "—" : n > 0 ? `${n} min` : zero);
 
   return (
     <>
@@ -123,7 +132,12 @@ export default async function DayPage({ searchParams }: { searchParams: SearchPa
               <dd>
                 {duration(cell.workedMin)}
                 {cell.regularised ? <span className="text-xs text-muted-foreground"> (full shift, regularised)</span> : null}
+                {breakMin > 0 ? <div className="text-xs text-muted-foreground">Breaks {duration(breakMin)}</div> : null}
               </dd>
+              <dt className="text-muted-foreground">Late</dt>
+              <dd className={(cell.lateMin ?? 0) > 0 ? "font-semibold text-status-warning" : ""}>{mark(cell.lateMin, "On time")}</dd>
+              <dt className="text-muted-foreground">Left early</dt>
+              <dd className={(cell.earlyMin ?? 0) > 0 ? "font-semibold text-status-warning" : ""}>{mark(cell.earlyMin, "No")}</dd>
               {ctx.features.overtime ? (
                 <>
                   <dt className="text-muted-foreground">OT</dt>
@@ -134,8 +148,13 @@ export default async function DayPage({ searchParams }: { searchParams: SearchPa
           ) : (
             <Empty>No status for this day (before joining, or in the future).</Empty>
           )}
+          {cell && !cell.blank && !cell.locked && shiftWin ? (
+            <p className="mt-3 text-xs text-muted-foreground">
+              Against shift {minutesToHhmm(shiftWin.startMin)}–{minutesToHhmm(shiftWin.endMin)}, grace {sheet.graceMin} min
+            </p>
+          ) : null}
           {cell?.missingPunch ? (
-            <p className="mt-3 text-sm text-status-danger">Only one punch. Add the missing out-time below, or remove a wrong punch.</p>
+            <p className="mt-3 text-sm text-status-danger">A punch-out is missing (an odd number of punches). Add the missing out-time below, or remove a wrong punch.</p>
           ) : null}
         </Card>
 
@@ -147,6 +166,7 @@ export default async function DayPage({ searchParams }: { searchParams: SearchPa
               <thead>
                 <tr>
                   <th>Time</th>
+                  <th>In / Out</th>
                   <th>From</th>
                   <th>Note</th>
                   <th />
@@ -156,10 +176,17 @@ export default async function DayPage({ searchParams }: { searchParams: SearchPa
                 {dayPunches.map(({ p, by }) => (
                   <tr key={p.id} className={p.voidedAt ? "text-muted-foreground line-through" : ""}>
                     <td className="font-bold">{hhmm(p.at)}</td>
+                    <td className="text-xs">
+                      {p.voidedAt ? "" : labelOf.get(p.id) ? (
+                        <span className="font-semibold">{labelOf.get(p.id)}</span>
+                      ) : (
+                        <span className="text-muted-foreground">double read, not counted</span>
+                      )}
+                    </td>
                     <td>
                       {SOURCE_LABEL[p.source]}
                       {p.source === "manual" && by ? ` (${by})` : ""}
-                      {p.source === "phone" && p.lat !== null ? <span className="text-xs text-muted-foreground"> · ±{Math.round(p.accuracyM ?? 0)} m</span> : null}
+                      {(p.source === "phone" || p.source === "web") && p.lat !== null ? <span className="text-xs text-muted-foreground"> · ±{Math.round(p.accuracyM ?? 0)} m</span> : null}
                     </td>
                     <td className="text-xs">{p.voidedAt ? `Removed: ${p.voidReason}` : (p.note ?? "")}</td>
                     <td className="text-right">
@@ -201,6 +228,18 @@ export default async function DayPage({ searchParams }: { searchParams: SearchPa
               <RequestStatus status={claim.e.status} />
             </div>
           ) : null}
+          {fixes.map(({ e }) => (
+            <div key={e.id} className="mb-3 flex flex-wrap items-center gap-2 rounded-lg bg-status-warning-soft/60 px-3 py-2 text-sm">
+              <KindChip type="punch_fix" />
+              <span>
+                A punch at {hhmm(e.punchAt)} is asked: “{e.note}”.
+              </span>
+              <RequestStatus status="pending" waitingFor="approval" />
+              <Link className="link text-xs" href="/requests?type=punch_fix">
+                Decide in Requests
+              </Link>
+            </div>
+          ))}
           {entry ? (
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex flex-wrap items-center gap-2 text-sm">

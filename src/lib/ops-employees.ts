@@ -1,10 +1,10 @@
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, ne } from "drizzle-orm";
 import { z } from "zod";
 import type { Db, DbOrTx } from "@/db";
 import { categories, employees, shifts } from "@/db/schema";
 import { audit } from "./audit";
 import { employeeInScope, type HrCtx } from "./hrctx";
-import { hashPassword, MIN_PASSWORD_LENGTH } from "./password";
+import { mobileClashes, mobileClashMessage, type MobileOwner } from "./otp";
 import { assertManager, wouldCycle } from "./people";
 import { assertUnit, UserError } from "./scope";
 import { isDate } from "./time";
@@ -49,6 +49,14 @@ async function assertCategory(db: DbOrTx, tenantId: string, categoryIds: string[
   if (categoryIds.some((c) => !known.has(c))) throw new UserError("Unknown category.");
 }
 
+/** Every employee of the tenant with a mobile, for the duplicate-mobile check (REQ-003 #7). */
+async function mobileOwners(db: DbOrTx, tenantId: string): Promise<(MobileOwner & { id: string })[]> {
+  return db
+    .select({ id: employees.id, code: employees.code, mobile: employees.mobile, active: employees.active })
+    .from(employees)
+    .where(and(eq(employees.tenantId, tenantId), ne(employees.mobile, "")));
+}
+
 async function resolveShift(db: DbOrTx, tenantId: string, unitId: string, shiftId: string | null): Promise<string | null> {
   const unitShifts = await db.select().from(shifts).where(and(eq(shifts.tenantId, tenantId), eq(shifts.unitId, unitId)));
   if (shiftId) {
@@ -76,6 +84,13 @@ export async function saveEmployee(db: Db, ctx: HrCtx, id: string | null, raw: u
     .where(and(eq(employees.tenantId, ctx.tenantId), eq(employees.code, input.code)));
   if (clash && clash.id !== id) throw new UserError(`Employee ID ${input.code} is already used.`);
 
+  // Employees sign in on the phone by mobile, so two active employees can't share one (REQ-003 #7).
+  if (input.active && input.mobile) {
+    const others = (await mobileOwners(db, ctx.tenantId)).filter((e) => e.id !== id);
+    const msg = mobileClashMessage(mobileClashes([...others, { code: input.code, mobile: input.mobile, active: true }], [input.code]));
+    if (msg) throw new UserError(msg);
+  }
+
   const values = { ...input, shiftId, updatedAt: new Date() };
   return db.transaction(async (tx) => {
     if (before) {
@@ -97,15 +112,6 @@ export async function saveEmployee(db: Db, ctx: HrCtx, id: string | null, raw: u
   });
 }
 
-export async function setEmployeePassword(db: Db, ctx: HrCtx, employeeId: string, password: string) {
-  if (password.length < MIN_PASSWORD_LENGTH) throw new UserError(`Password: at least ${MIN_PASSWORD_LENGTH} characters.`);
-  const emp = await employeeInScope(db, ctx, employeeId);
-  await db.transaction(async (tx) => {
-    await tx.update(employees).set({ passwordHash: hashPassword(password), updatedAt: new Date() }).where(eq(employees.id, emp.id));
-    await audit(tx, ctx.tenantId, ctx.actor, { action: "employee.password", entity: "employee", entityId: emp.id, employeeId: emp.id });
-  });
-}
-
 /**
  * All-or-nothing import. Rows are already validated by the Excel reader. Existing IDs are updated.
  * managers (only when the file has the "Reporting manager ID" column): Employee ID → manager's Employee ID, or "" for none.
@@ -122,6 +128,11 @@ export async function importEmployees(db: Db, ctx: HrCtx, rows: EmployeeInput[],
     .where(and(eq(employees.tenantId, ctx.tenantId), inArray(employees.code, codes)));
   for (const e of existing) assertUnit(ctx.allowed, e.unitId);
   const byCode = new Map(existing.map((e) => [e.code, e]));
+  // The tenant as it will be after the import: no two active employees may share a mobile (REQ-003 #7).
+  const inFile = new Set(codes);
+  const after = [...(await mobileOwners(db, ctx.tenantId)).filter((e) => !inFile.has(e.code)), ...rows.map((r) => ({ code: r.code, mobile: r.mobile, active: r.active }))];
+  const clash = mobileClashMessage(mobileClashes(after, codes));
+  if (clash) throw new UserError(`Nothing imported. ${clash}`);
   const unitShifts = await db.select().from(shifts).where(eq(shifts.tenantId, ctx.tenantId));
   const firstShift = new Map<string, string>();
   for (const s of unitShifts) if (!firstShift.has(s.unitId)) firstShift.set(s.unitId, s.id);

@@ -40,6 +40,16 @@
   --color-status-danger-soft: var(--status-danger-soft);
   --color-teal: var(--teal);
   --color-teal-soft: var(--teal-soft);
+  --color-rose: var(--rose);
+  --color-rose-soft: var(--rose-soft);
+  --color-orange: var(--orange);
+  --color-orange-soft: var(--orange-soft);
+  --color-lime: var(--lime);
+  --color-lime-soft: var(--lime-soft);
+  --color-sky: var(--sky);
+  --color-sky-soft: var(--sky-soft);
+  --color-fuchsia: var(--fuchsia);
+  --color-fuchsia-soft: var(--fuchsia-soft);
   --radius-lg: 0.75rem;
   --radius-xl: 1rem;
   --radius-2xl: 1.25rem;
@@ -80,6 +90,16 @@
   --status-danger-soft: oklch(0.96 0.035 25);
   --teal: oklch(0.52 0.1 195);
   --teal-soft: oklch(0.96 0.035 195);
+  --rose: oklch(0.55 0.19 355);
+  --rose-soft: oklch(0.96 0.035 355);
+  --orange: oklch(0.6 0.16 50);
+  --orange-soft: oklch(0.962 0.045 55);
+  --lime: oklch(0.54 0.14 130);
+  --lime-soft: oklch(0.962 0.05 130);
+  --sky: oklch(0.55 0.13 225);
+  --sky-soft: oklch(0.958 0.035 225);
+  --fuchsia: oklch(0.53 0.2 320);
+  --fuchsia-soft: oklch(0.958 0.04 320);
 }
 
 html,
@@ -120,6 +140,51 @@ body {
   }
   textarea.input {
     @apply h-auto py-2;
+  }
+  /*
+   * Employee app (/m) only, under the `phone-app` root class (REQ-023). HR web and the console keep the sizes above.
+   * Fields at 16px so iOS Safari does not zoom on focus; a field's own larger utility (the OTP's 18px) still wins.
+   */
+  .phone-app .input,
+  .phone-app select,
+  .phone-app textarea {
+    font-size: 16px;
+  }
+  /* iOS Safari's native date/time fields: same height and width as the other fields, no collapse or overflow. */
+  .phone-app input[type="date"].input,
+  .phone-app input[type="time"].input {
+    -webkit-appearance: none;
+    appearance: none;
+    display: block;
+    min-width: 0;
+    text-align: left;
+  }
+  .phone-app input[type="date"].input::-webkit-date-and-time-value,
+  .phone-app input[type="time"].input::-webkit-date-and-time-value {
+    text-align: left;
+  }
+  /* A visible keyboard focus ring on every control; mouse clicks show none (focus-visible). */
+  .phone-app :is(a, button, summary, input[type="radio"], input[type="checkbox"]):focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+  .phone-app .brand-surface :is(a, button):focus-visible {
+    outline-color: oklch(1 0 0 / 0.75);
+  }
+  /* A 44×44 hit area around a control that looks smaller (row actions, text buttons, Back). */
+  .phone-app .hit,
+  .phone-app .back-hit button {
+    position: relative;
+  }
+  .phone-app .hit::after,
+  .phone-app .back-hit button::after {
+    content: "";
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: max(100%, 44px);
+    height: max(100%, 44px);
+    transform: translate(-50%, -50%);
   }
   select.input {
     @apply appearance-none bg-[length:16px] bg-[right_0.6rem_center] bg-no-repeat pr-8;

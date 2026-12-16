@@ -15,6 +15,62 @@
       "when": 1797314250442,
       "tag": "0001_people_requests",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1797322524595,
+      "tag": "0002_otp_codes",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1797323198848,
+      "tag": "0003_hr_user_mobile",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1797325001176,
+      "tag": "0004_platform_audit",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1797328480698,
+      "tag": "0005_drop_password_hash",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1797402924766,
+      "tag": "0006_hr_user_employee",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1797404019099,
+      "tag": "0007_majestic_retro_girl",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1797404846306,
+      "tag": "0008_huge_vapor",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1797405794419,
+      "tag": "0009_flawless_electro",
+      "breakpoints": true
     }
   ]
 }

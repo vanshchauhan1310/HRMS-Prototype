@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Category, LeaveType } from "@/db/schema";
-import { breakdown, countLeaveDays, credited, leaveYearLabel, leaveYearOf, leaveYearRange, typesFor, type Breakdown, type LeaveFacts } from "./leave";
+import { breakdown, countLeaveDays, credited, leaveYearLabel, leaveYearOf, leaveYearRange, leaveChoice, typesFor, type Breakdown, type LeaveFacts } from "./leave";
 import { weekday } from "./time";
 
 const sundayOff = (d: string) => weekday(d) === 0;
@@ -106,5 +106,26 @@ describe("which leave types a category gets", () => {
   it("the types listing the category, plus those for every category", () => {
     expect(typesFor(types, { id: "reg", leave: true } as Category).map((t) => t.id)).toEqual(["pl", "lwp"]);
     expect(typesFor(types, { id: "ot", leave: true } as Category).map((t) => t.id)).toEqual(["lwp"]);
+  });
+});
+
+describe("leaveChoice (REQ-009): typed with a balance, or plain leave", () => {
+  const type = (id: string, categoryIds: string[], active = true) => ({ id, categoryIds, active }) as LeaveType;
+  const types = [type("pl", ["reg"]), type("old", [], false)];
+  const reg = { id: "reg", leave: true } as Category;
+  it("typed when leave is on and types apply to the category", () => {
+    const c = leaveChoice({ leave: true }, reg, types);
+    expect(c.kind).toBe("typed");
+    expect(c.kind === "typed" && c.types.map((t) => t.id)).toEqual(["pl"]);
+  });
+  it("plain when the leave switch is off", () => {
+    expect(leaveChoice({ leave: false }, reg, types)).toEqual({ kind: "plain" });
+  });
+  it("plain for a category with leave = false", () => {
+    expect(leaveChoice({ leave: true }, { id: "reg", leave: false } as Category, types)).toEqual({ kind: "plain" });
+  });
+  it("plain for a category no active type matches", () => {
+    expect(leaveChoice({ leave: true }, { id: "contract", leave: true } as Category, types)).toEqual({ kind: "plain" });
+    expect(leaveChoice({ leave: true }, undefined, types)).toEqual({ kind: "plain" });
   });
 });

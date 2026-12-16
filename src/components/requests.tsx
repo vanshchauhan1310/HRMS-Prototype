@@ -1,5 +1,5 @@
 // Pieces shared by the HR Requests inbox, the manager's Team tab and the employee's Requests tab.
-import { Briefcase, CalendarCheck2, CalendarPlus, Check, Clock4, Palmtree, X, type LucideIcon } from "lucide-react";
+import { AlarmClockPlus, Briefcase, CalendarCheck2, CalendarPlus, Check, Clock4, Palmtree, X, type LucideIcon } from "lucide-react";
 import type { EntryStatus, EntryType } from "@/db/schema";
 import { ENTRY_LABEL } from "@/lib/rules";
 import { LeaveCode } from "./leave-table";
@@ -7,10 +7,11 @@ import { TONE, type Tone } from "./ui";
 
 export const KIND_META: Record<EntryType, { icon: LucideIcon; tone: Tone; hint: string; verb: string }> = {
   leave: { icon: Palmtree, tone: "info", hint: "PL, CL or SL from your balance", verb: "Ask for leave" },
-  comp_off: { icon: CalendarCheck2, tone: "progress", hint: "Take a day off you earned", verb: "Take a comp-off" },
+  comp_off: { icon: CalendarCheck2, tone: "progress", hint: "Use a day off you earned", verb: "Apply comp-off" },
   comp_off_claim: { icon: CalendarPlus, tone: "progress", hint: "You worked on a weekly off or holiday", verb: "Claim a comp-off" },
-  on_duty: { icon: Briefcase, tone: "teal", hint: "Working away from your unit", verb: "Ask for on-duty" },
+  on_duty: { icon: Briefcase, tone: "orange", hint: "Working away from your unit", verb: "Ask for on-duty" },
   regularise: { icon: Clock4, tone: "warning", hint: "A short day or a missed punch-out", verb: "Regularise a day" },
+  punch_fix: { icon: AlarmClockPlus, tone: "warning", hint: "Forgot to check in or out", verb: "Fix a missed punch" },
 };
 
 /** The kind of request: the leave code for leave (PL, CL …), else an icon and a name. */

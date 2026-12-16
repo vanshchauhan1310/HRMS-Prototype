@@ -6,6 +6,7 @@ import { employees } from "@/db/schema";
 import { AutoSelect } from "@/components/client";
 import { FilterBar, UnitSelect } from "@/components/filters";
 import { Badge, Empty, Flash, PageHeader, Person } from "@/components/ui";
+import { hasUsableMobile } from "@/lib/otp";
 import { readParams, type SearchParams } from "@/lib/params";
 import { canSeeUnit } from "@/lib/scope";
 import { requireHr } from "@/lib/session";
@@ -18,6 +19,8 @@ export default async function EmployeesPage({ searchParams }: { searchParams: Se
   const cat = q("cat") ?? "all";
   const status = q("status") ?? "active";
   const text = (q("q") ?? "").trim();
+  // "Missing mobile" (REQ-003 #13): only with the phone app on, since that is what the mobile is for.
+  const missingMobile = ctx.features["employee-app"] && q("mobile") === "missing";
 
   const where: SQL[] = [eq(employees.tenantId, ctx.tenantId)];
   if (unitIds.length) where.push(inArray(employees.unitId, unitIds));
@@ -27,7 +30,9 @@ export default async function EmployeesPage({ searchParams }: { searchParams: Se
     const like = `%${text.replace(/[%_\\]/g, (c) => `\\${c}`)}%`;
     where.push(or(ilike(employees.name, like), ilike(employees.code, like), ilike(employees.mobile, like))!);
   }
-  const rows = unitIds.length ? await db.select().from(employees).where(and(...where)).orderBy(asc(employees.code)).limit(1000) : [];
+  const query = db.select().from(employees).where(and(...where)).orderBy(asc(employees.code));
+  // normaliseMobile decides what is usable, so this filter runs here, before the row limit.
+  const rows = !unitIds.length ? [] : missingMobile ? (await query).filter((e) => !hasUsableMobile(e.mobile)).slice(0, 1000) : await query.limit(1000);
   const unitById = new Map(ctx.units.map((u) => [u.id, u]));
 
   return (
@@ -74,6 +79,15 @@ export default async function EmployeesPage({ searchParams }: { searchParams: Se
             <option value="all">All</option>
           </AutoSelect>
         </label>
+        {ctx.features["employee-app"] ? (
+          <label className="block">
+            <span className="label">Mobile</span>
+            <AutoSelect name="mobile" defaultValue={missingMobile ? "missing" : "any"} className="input">
+              <option value="any">Any</option>
+              <option value="missing">Missing mobile</option>
+            </AutoSelect>
+          </label>
+        ) : null}
       </FilterBar>
       <div className="card rise overflow-x-auto p-2">
         {rows.length === 0 ? (

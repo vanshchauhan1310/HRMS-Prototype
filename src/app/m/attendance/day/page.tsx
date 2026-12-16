@@ -1,7 +1,7 @@
 import { and, asc, eq, gte, inArray, isNull, lt, lte } from "drizzle-orm";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { CalendarPlus, Clock4 } from "lucide-react";
+import { AlarmClockPlus, CalendarPlus, Clock4 } from "lucide-react";
 import { db } from "@/db";
 import { entries, leaveTypes, punches } from "@/db/schema";
 import { PhoneHeader } from "@/components/phone";
@@ -11,11 +11,11 @@ import { loadSheet } from "@/lib/attendance";
 import { monthState } from "@/lib/months";
 import { readParams, type SearchParams } from "@/lib/params";
 import { REQUEST_DAYS_BACK } from "@/lib/requests";
-import { compOffClaimProblem, regulariseProblem } from "@/lib/rules";
+import { breakMinutes, compOffClaimProblem, labelPunches, punchFixProblem, regulariseProblem } from "@/lib/rules";
 import { requireEmployee } from "@/lib/session";
 import { addDays, dateLabel, duration, hhmm, isDate, istStart, monthOf } from "@/lib/time";
 
-const SOURCE = { device: "Face device", phone: "Phone", manual: "Added by HR" } as const;
+const SOURCE = { device: "Face device", phone: "Phone", manual: "Added by HR", web: "Web" } as const;
 
 export default async function MyDay({ searchParams }: { searchParams: SearchParams }) {
   const { employee: emp, today, tenant, can } = await requireEmployee();
@@ -37,13 +37,19 @@ export default async function MyDay({ searchParams }: { searchParams: SearchPara
     .where(and(eq(entries.tenantId, tenant.id), eq(entries.employeeId, emp.id), inArray(entries.status, ["approved", "pending"]), lte(entries.fromDate, date), gte(entries.toDate, date)));
   // What can still be asked for this day: within the request window, in an open month, nothing already asked.
   const askable = date >= addDays(today, -REQUEST_DAYS_BACK) && (await monthState(db, tenant.id, emp.unitId, monthOf(date))) === "open";
-  const hasDayEntry = dayEntries.some((x) => x.e.type !== "comp_off_claim");
+  const hasDayEntry = dayEntries.some((x) => x.e.type !== "comp_off_claim" && x.e.type !== "punch_fix");
   const canRegularise = askable && can.requests.regularise && !!c && !hasDayEntry && regulariseProblem(c, shift) === null;
+  const labels = labelPunches(list.map((p) => p.at));
+  const breakMin = c && !c.blank ? breakMinutes(c.pairs) : 0;
+  const mark = (n: number, zero: string) => (n > 0 ? `${n} min` : zero);
+  // A missed-punch fix (REQ-019): any time on the day would do (start of day, no punches to clash with).
+  const canFix =
+    askable && can.requests.punch_fix && !!c && !hasDayEntry && punchFixProblem({ cell: c, dayPunches: [], at: istStart(date), now: new Date(), date }) === null;
   const canClaim = askable && can.requests.comp_off_claim && !!c && !dayEntries.some((x) => x.e.type === "comp_off_claim") && compOffClaimProblem(c) === null;
 
   return (
     <main className="px-4 pt-5 pb-4">
-      <PhoneHeader title={dateLabel(date)} back={`/m/attendance?month=${monthOf(date)}`} />
+      <PhoneHeader title={dateLabel(date)} />
       {!c || c.blank ? (
         <p className="text-sm text-muted-foreground">No attendance for this day.</p>
       ) : (
@@ -65,6 +71,24 @@ export default async function MyDay({ searchParams }: { searchParams: SearchPara
               {c.regularised ? <span className="ml-1 text-xs font-normal text-muted-foreground">(full shift)</span> : null}
             </span>
           </div>
+          {breakMin > 0 ? (
+            <div className="flex justify-between px-4 py-3">
+              <span className="text-muted-foreground">Breaks</span>
+              <span className="num font-semibold">{duration(breakMin)}</span>
+            </div>
+          ) : null}
+          {c.lateMin !== null ? (
+            <div className="flex justify-between px-4 py-3">
+              <span className="text-muted-foreground">Late</span>
+              <span className={`num font-semibold ${c.lateMin > 0 ? "text-status-warning" : ""}`}>{mark(c.lateMin, "On time")}</span>
+            </div>
+          ) : null}
+          {c.earlyMin !== null ? (
+            <div className="flex justify-between px-4 py-3">
+              <span className="text-muted-foreground">Left early</span>
+              <span className={`num font-semibold ${c.earlyMin > 0 ? "text-status-warning" : ""}`}>{mark(c.earlyMin, "No")}</span>
+            </div>
+          ) : null}
           {can.overtime ? (
             <div className="flex justify-between px-4 py-3">
               <span className="text-muted-foreground">Overtime</span>
@@ -81,6 +105,7 @@ export default async function MyDay({ searchParams }: { searchParams: SearchPara
                 <KindChip type={e.type} leaveCode={code} />
                 <span className="truncate text-xs text-muted-foreground">
                   {e.fromDate === e.toDate ? "" : `${dateLabel(e.fromDate)} – ${dateLabel(e.toDate)}`}
+                  {e.punchAt ? `at ${hhmm(e.punchAt)}` : ""}
                 </span>
               </span>
               <RequestStatus status={e.status} waitingFor="approval" />
@@ -89,12 +114,18 @@ export default async function MyDay({ searchParams }: { searchParams: SearchPara
         </ul>
       ) : null}
 
-      {canRegularise || canClaim ? (
+      {canRegularise || canClaim || canFix ? (
         <div className="mt-4 grid gap-2.5">
           {canRegularise ? (
             <Link href={`/m/requests/new?type=regularise&d=${date}`} className="btn-primary h-12 w-full rounded-xl text-[15px]">
               <Clock4 aria-hidden className="size-4" />
               Regularise this day
+            </Link>
+          ) : null}
+          {canFix ? (
+            <Link href={`/m/requests/new?type=punch_fix&d=${date}`} className={`${canRegularise ? "btn" : "btn-primary"} h-12 w-full rounded-xl text-[15px]`}>
+              <AlarmClockPlus aria-hidden className="size-4" />
+              Fix a missed punch
             </Link>
           ) : null}
           {canClaim ? (
@@ -105,7 +136,7 @@ export default async function MyDay({ searchParams }: { searchParams: SearchPara
           ) : null}
           {canRegularise ? (
             <p className="px-1 text-xs text-muted-foreground">
-              {c?.outAt ? "You left before the end of your shift." : "Your punch-out is missing."} Once your manager approves, the day counts as present with full shift hours.
+              {c?.outAt && !c.missingPunch ? "You left before the end of your shift." : "Your punch-out is missing."} Once your manager approves, the day counts as present with full shift hours.
             </p>
           ) : null}
         </div>
@@ -118,13 +149,16 @@ export default async function MyDay({ searchParams }: { searchParams: SearchPara
         <ul className="card rise divide-y divide-border text-sm">
           {list.map((p, i) => (
             <li key={i} className="flex justify-between px-4 py-3">
-              <span className="num font-semibold">{hhmm(p.at)}</span>
+              <span>
+                <span className="num font-semibold">{hhmm(p.at)}</span>{" "}
+                {labels[i] ? <span className="text-xs font-semibold text-muted-foreground">{labels[i]}</span> : <span className="text-xs text-muted-foreground">double read, not counted</span>}
+              </span>
               <span className="text-muted-foreground">{SOURCE[p.source]}</span>
             </li>
           ))}
         </ul>
       )}
-      {c?.missingPunch && !canRegularise ? <p className="mt-3 rounded-xl bg-status-danger-soft px-3.5 py-2.5 text-sm text-status-danger">Only one punch this day. Tell your HR so they can fix it.</p> : null}
+      {c?.missingPunch && !canRegularise && !canFix ? <p className="mt-3 rounded-xl bg-status-danger-soft px-3.5 py-2.5 text-sm text-status-danger">A punch-out is missing on this day. Tell your HR so they can fix it.</p> : null}
     </main>
   );
 }

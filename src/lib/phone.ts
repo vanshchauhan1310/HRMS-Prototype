@@ -4,7 +4,9 @@ import type { Db } from "@/db";
 import { punches, units, type Employee } from "@/db/schema";
 import { checkFence } from "./geo";
 import { monthState } from "./months";
+import { dedupePunches, DUPLICATE_WINDOW_MINUTES, nextPunchAt } from "./rules";
 import { addDays, hhmm, istStart, monthOf, todayIst } from "./time";
+import type { TodayPunch } from "./today";
 
 export interface PhonePunchResult {
   ok: boolean;
@@ -12,10 +14,11 @@ export interface PhonePunchResult {
   distanceM?: number;
 }
 
-export async function todaysPunches(db: Db, emp: Employee, now = new Date()): Promise<Date[]> {
+/** Today's non-voided punches with their source, in time order: one indexed query (REQ-018). */
+export async function todaysPunches(db: Db, emp: Employee, now = new Date()): Promise<TodayPunch[]> {
   const today = todayIst(now);
-  const rows = await db
-    .select({ at: punches.at })
+  return db
+    .select({ at: punches.at, source: punches.source })
     .from(punches)
     .where(
       and(
@@ -27,7 +30,6 @@ export async function todaysPunches(db: Db, emp: Employee, now = new Date()): Pr
       ),
     )
     .orderBy(asc(punches.at));
-  return rows.map((r) => r.at);
 }
 
 export async function phonePunch(
@@ -35,6 +37,8 @@ export async function phonePunch(
   emp: Employee,
   pos: { lat: number; lng: number; accuracy: number },
   now = new Date(),
+  /** The phone app, or the HR web app for a linked HR user (REQ-020). The checks are the same. */
+  source: "phone" | "web" = "phone",
 ): Promise<PhonePunchResult> {
   if (!emp.active) return { ok: false, message: "Your account is not active. Talk to HR." };
   if (!emp.phoneCheckin) return { ok: false, message: "Your attendance is taken by the face device at your unit, not by phone." };
@@ -53,15 +57,26 @@ export async function phonePunch(
     return { ok: false, message: "This month is closed for your unit. Talk to HR." };
   }
   const before = await todaysPunches(db, emp, now);
+  // REQ-034: a punch this close to the last counted one would be a double read (not counted), so it isn't saved.
+  const kept = dedupePunches(before.map((p) => p.at));
+  const wait = nextPunchAt(kept, now);
+  if (wait) {
+    const was = kept.length % 2 === 1 ? "checked in" : "checked out";
+    return {
+      ok: false,
+      message: `You ${was} at ${hhmm(kept[kept.length - 1])}. Punches within ${DUPLICATE_WINDOW_MINUTES} minutes count as one, so try again at ${hhmm(wait)}.`,
+    };
+  }
   await db.insert(punches).values({
     tenantId: emp.tenantId,
     employeeId: emp.id,
     at: now,
-    source: "phone",
+    source,
     lat: pos.lat,
     lng: pos.lng,
     accuracyM: pos.accuracy,
   });
-  const what = before.length === 0 ? "Checked in" : "Checked out";
+  // In, Out, In, Out … by order (REQ-016): an even count so far means this one is a check-in.
+  const what = kept.length % 2 === 0 ? "Checked in" : "Checked out";
   return { ok: true, distanceM: fence.distanceM, message: `${what} at ${hhmm(now)}.` };
 }

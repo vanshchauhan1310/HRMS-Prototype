@@ -25,7 +25,7 @@ export default async function MyDocuments() {
     .orderBy(asc(documentTypes.sort), desc(documents.uploadedAt));
   return (
     <main className="px-4 pt-5 pb-4">
-      <PhoneHeader title="My documents" back="/m" sub="Kept by HR. To change one, give the new copy to HR." />
+      <PhoneHeader title="My documents" sub="Kept by HR. To change one, give the new copy to HR." />
       {list.length === 0 ? (
         <div className="card flex flex-col items-center gap-2 p-8 text-center text-sm text-muted-foreground">
           <FolderLock aria-hidden className="size-6" />
@@ -35,7 +35,7 @@ export default async function MyDocuments() {
         <ul className="card rise divide-y divide-border">
           {list.map(({ d, type }) => (
             <li key={d.id}>
-              <a href={`/api/files/doc/${d.id}`} target="_blank" rel="noreferrer" className="flex items-center justify-between gap-3 px-4 py-3.5 transition active:bg-muted">
+              <a href={`/api/files/doc/${d.id}`} target="_blank" rel="noreferrer" className="flex items-center justify-between gap-3 px-4 py-3.5 transition hover:bg-muted/50 active:bg-muted">
                 <span className="flex min-w-0 items-center gap-3">
                 <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-teal-soft text-teal">
                   <FileText aria-hidden className="size-[18px]" />

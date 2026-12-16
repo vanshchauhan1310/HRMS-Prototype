@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import { checkFence, distanceM } from "./geo";
-import { hashPassword, verifyPassword } from "./password";
 import { allowedUnitIds, assertUnit, Forbidden, pickUnits } from "./scope";
 import { sign } from "./signed";
 import { checkSsoToken, makeSsoToken } from "./sso";
@@ -68,17 +67,6 @@ describe("tenant from host", () => {
     expect(tenantSlugFromHost("127.0.0.1:3100", "ardee-engineering")).toBe("ardee-engineering");
     expect(tenantSlugFromHost("localhost:3100", "ardee-engineering")).toBe("ardee-engineering");
     expect(tenantSlugFromHost(null, "f")).toBe("f");
-  });
-});
-
-describe("passwords", () => {
-  it("hash and check", () => {
-    const h = hashPassword("s3cret!");
-    expect(h.startsWith("scrypt$")).toBe(true);
-    expect(verifyPassword("s3cret!", h)).toBe(true);
-    expect(verifyPassword("wrong", h)).toBe(false);
-    expect(verifyPassword("x", null)).toBe(false);
-    expect(verifyPassword("x", "garbage")).toBe(false);
   });
 });
 

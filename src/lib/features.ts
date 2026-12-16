@@ -21,7 +21,7 @@ export const FEATURES = [
   {
     key: "employee-app",
     name: "Employee phone app",
-    description: "Employees sign in on the phone with Employee ID + password and see their own attendance.",
+    description: "Employees sign in on the phone with a code sent to their mobile and see their own attendance.",
     defaultEnabled: true,
   },
   {
@@ -41,6 +41,13 @@ export const FEATURES = [
     name: "Regularisation",
     description:
       "Employees regularise a short day or a missed punch-out from the phone. Once approved, the day counts as present with full shift hours. How many days a week: Settings → Rules.",
+    defaultEnabled: false,
+  },
+  {
+    key: "employee-app.punch-fix",
+    name: "Missed-punch fixes",
+    description:
+      "Employees ask from the phone for a forgotten check-in or check-out to be added at the real time. Once their manager or HR approves, the punch is added. How many a week: Settings → Rules.",
     defaultEnabled: false,
   },
   {
@@ -70,7 +77,7 @@ export const FEATURES = [
   {
     key: "leave.requests",
     name: "Leave requests from the phone",
-    description: "Employees apply for leave on the phone; their unit's HR approves or rejects.",
+    description: "No longer used: every company's employees can ask for leave on the phone, and HR on the web, whatever this switch says. Kept so existing settings stay valid.",
     defaultEnabled: false,
   },
   {

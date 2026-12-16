@@ -7,7 +7,6 @@ import { categories, documentTypes, leaveTypes, shifts, tenants, units, users, t
 import { audit, type Actor } from "./audit";
 import { clearEntitlement, FEATURES, featureDef, setEntitlement } from "./features";
 import { firstError } from "./ops-employees";
-import { hashPassword, MIN_PASSWORD_LENGTH } from "./password";
 import { UserError } from "./scope";
 
 /** Host names that can never be a tenant's slug. */
@@ -56,7 +55,6 @@ const newTenantInput = z.object({
     .regex(/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/, "Web name: small letters, digits and - (not at the ends)"),
   adminName: z.string().trim().min(2, "HR Admin's name is required").max(80),
   adminEmail: z.string().trim().toLowerCase().email("HR Admin's email is not valid"),
-  adminPassword: z.string().min(MIN_PASSWORD_LENGTH, `Password: at least ${MIN_PASSWORD_LENGTH} characters`),
   unitName: z.string().trim().min(2, "First unit's name is required").max(60),
   features: z.array(z.string()),
 });
@@ -74,7 +72,7 @@ export async function createTenant(db: Db, admin: PlatformAdmin, raw: unknown): 
     await provisionDefaults(tx, t.id);
     const [unit] = await tx.insert(units).values({ tenantId: t.id, code: "U1", name: v.unitName, kind: "factory" }).returning();
     await tx.insert(shifts).values({ tenantId: t.id, unitId: unit.id, name: "General", startMin: 540, endMin: 1050 });
-    await tx.insert(users).values({ tenantId: t.id, email: v.adminEmail, name: v.adminName, role: "hr_admin", passwordHash: hashPassword(v.adminPassword) });
+    await tx.insert(users).values({ tenantId: t.id, email: v.adminEmail, name: v.adminName, role: "hr_admin" });
     for (const f of FEATURES) await setEntitlement(tx, { tenantId: t.id, key: f.key, enabled: on.has(f.key), grantedBy: admin.id });
     await audit(tx, t.id, platformActor(admin), { action: "tenant.create", entity: "tenant", entityId: t.id, details: { slug: v.slug, features: [...on], hrAdmin: v.adminEmail } });
     return t.id;
@@ -102,19 +100,18 @@ export async function setTenantStatus(db: Db, admin: PlatformAdmin, tenantId: st
   });
 }
 
-/** Support: add an HR Admin to a tenant, or reset an existing one's password. */
-export async function upsertTenantAdmin(db: Db, admin: PlatformAdmin, tenantId: string, raw: { email: string; name: string; password: string }) {
+/** Support: add an HR Admin to a tenant, or make an existing user of it an active HR Admin. They sign in with a code. */
+export async function upsertTenantAdmin(db: Db, admin: PlatformAdmin, tenantId: string, raw: { email: string; name: string }) {
   const email = raw.email.trim().toLowerCase();
   if (!z.string().email().safeParse(email).success) throw new UserError("Enter a valid email.");
-  if (raw.password.length < MIN_PASSWORD_LENGTH) throw new UserError(`Password: at least ${MIN_PASSWORD_LENGTH} characters.`);
   await db.transaction(async (tx) => {
     const [u] = await tx.select().from(users).where(and(eq(users.tenantId, tenantId), eq(users.email, email)));
     if (u) {
-      await tx.update(users).set({ role: "hr_admin", unitId: null, active: true, passwordHash: hashPassword(raw.password) }).where(eq(users.id, u.id));
+      await tx.update(users).set({ role: "hr_admin", unitId: null, active: true }).where(eq(users.id, u.id));
     } else {
       if (raw.name.trim().length < 2) throw new UserError("Give the new HR Admin a name.");
-      await tx.insert(users).values({ tenantId, email, name: raw.name.trim(), role: "hr_admin", passwordHash: hashPassword(raw.password) });
+      await tx.insert(users).values({ tenantId, email, name: raw.name.trim(), role: "hr_admin" });
     }
-    await audit(tx, tenantId, platformActor(admin), { action: u ? "user.password" : "user.add", entity: "user", details: { email, role: "hr_admin" } });
+    await audit(tx, tenantId, platformActor(admin), { action: u ? "user.hr_admin" : "user.add", entity: "user", details: { email, role: "hr_admin" } });
   });
 }
